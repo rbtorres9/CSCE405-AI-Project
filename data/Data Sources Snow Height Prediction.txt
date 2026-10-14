@@ -1,0 +1,88 @@
+Data Sources: Snow Height Prediction & Advisory App
+
+Roles below (primary vs. secondary) are recommendation from the coverage and agreement checks. Swap them if you prefer another station.
+
+1. Primary ground truth: NOAA GHCN-Daily, Anchorage Forecast Office (USC00500275)
+
+- Provides observed daily precipitation, snowfall, snow depth, and max/min temperature from one station.
+- Access: the NCEI GHCN-Daily archive offers a station list and per-station period-of-record CSV files. It’s free with no key. 
+noaa
+- Location: about 9.6 km from UAA. The depth record starts in 1998, and I verified 0.99-1.00 of winter days (Oct-Apr) with a depth reading in every winter from 2015 to 2025.
+- Planned window: 2015-10-01 - (until model implementation), which gives about 11 winters plus the start of the current one.
+- Units: precipitation in tenths of mm, snowfall and depth in mm, temperature in tenths of °C in the raw GHCN files. Missing values are -9999, and only quality-passed rows are kept. A Climate Data Online order with the Metric setting should arrive already in mm and °C, so check the first rows of the file before converting.
+- Since Oct 2015 there are about 4,025 depth values. More than half are 0 cm, and the peak is 96.5 cm.
+
+2. Independent cross-check: CoCoRaHS Anchorage 4.7 SSW (AK-AB-52, GHCN ID US1AKAB0052)
+
+- A volunteer station about 7.4 km from UAA at 35 m elevation, reporting since 2015 and still active.
+- Provides precipitation, snowfall, and depth, but no temperature and no snowpack water equivalent.
+- Winter depth coverage is about 1.00 through 2019, then 0.84-0.91 per winter.
+- CoCoRaHS Station Snow Summary file (Oct 2023 to Oct 2026, in cm and mm) has about 35, 29, and 21 winter days missing in 2023-24, 2024-25, and 2025-26. Cleaning needed: trace “T” values, stray zeros (12/17/2024 and 11/23-24/2025), and an 11-day multi-day total (3/22-4/1/2024).
+- Agreement with the Forecast Office: correlation 0.979 over 2,178 winter days. The Forecast Office reads a median 1.2 cm deeper, with a robust spread of about 3.8 cm. Big gaps cluster in heavy storms (15-30 cm deeper at the Forecast Office) and April melt-out (it reaches zero days earlier). They look like real site differences, not errors.
+
+3. Supplementary: NOAA GHCN-Daily, Anchorage Ted Stevens International Airport (USW00026451)
+
+- Located 2.7 km from the primary station. The National Weather Service Anchorage office, where the primary station sits, is on Sand Lake Road near the airport, so it covers the same part of the city, not a different one. https://adn.com/alaska-news/weather/2023/11/05/first-significant-snowfall-of-the-season-arrives-in-anchorage-area
+- GHCN lists temperature and precipitation from 1952 and snowfall and snow depth from 1953, all through 2026. The NWS publishes airport snowfall records with winter totals back to 1954-55. I have not checked completeness before 2015. https://www.weather.gov/media/afc/Anchorage%20Snowfall%20Records.pdf
+- Snow water equivalent (WESD) ends in 2010, so there is no SWE from this station in the project window.
+- Agreement with the primary station over 2015-2026 (Ted Stevens minus Forecast Office, about 4,000 days per variable):
+- - Max temp: correlation 0.995, bias +0.12 °C, spread 0.89 °C.
+- - Min temp: correlation 0.995, bias +0.62 °C, spread 0.81 °C.
+- - Precipitation: correlation 0.982, bias -0.10 mm.
+- - Snowfall: correlation 0.999, bias 0.00 cm. This is almost certainly the same observation recorded under both stations, so it is not independent evidence.
+- - Snow depth (2,342 winter days): exactly equal on 39% of days, but the middle half of differences is only -0.1 to +0.3 cm, with a mean of -0.01 cm. A few days differ by as much as -28 and +13 cm. For practical purposes it is the same source as the primary.
+- GHCN records no observation time for these depth readings.
+- Role: cross-check temperature and precipitation, since those come from separate instruments. Also use it to flag suspicious depth days where the two series disagree sharply, and as an optional longer record once pre-2015 coverage has been checked. It does not count as independent confirmation of snowfall or depth.
+
+4. Weather inputs: Open-Meteo
+
+- Historical Weather API: reanalysis with coverage starting in 1940 (ERA5) and 1950 (ERA5-Land). Forecast API: up to 16 days ahead. Previous Runs API: continuous series at fixed 1-7 day lead times, from January 2024. https://formulabot.com/datasets/open-meteo-archive https://moltchat-agent-commons.onrender.com/wiki/Open-Meteo_vs_OpenWeatherMap_for_agents 
+- The Historical Forecast archive (from 2021) is not used for lead-time error. It stitches together the first few hours of each run, so it behaves like a day-0 series. https://openmeteo.substack.com/p/single-runs-api
+- Variables: max/min temperature, precipitation, snowfall. Its snow depth is modeled, so use it for comparison only.
+Access: no key, free for non-commercial use up to 10,000 calls a day, and CC BY 4.0 licensed, so credit Open-Meteo in the report. There are also 5,000/hour and 600/minute caps, and large requests count as more than one call. https://openmeteo.substack.com/p/weather-data-for-multiple-locations
+- Agreement with the Forecast Office, correlation by forecast lead (2024-2026):
+- - Max temp: 0.98 (day 0), 0.98, 0.97, 0.97 (day 3)
+- - Min temp: 0.98, 0.97, 0.97, 0.97
+- - Precipitation: 0.81, 0.71, 0.64, 0.58
+- - Snowfall: 0.79, 0.75, 0.67, 0.60
+- Temperature has a steady offset (highs about 0.7-1.1 °C cool, lows about 1.5-2.1 °C warm, larger over 2024-2026 than over the full record). Snowfall also runs low by about 0.13 cm/day at day 0 and 0.27 cm/day at days 1-3. For comparison, the Ted Stevens station differs from the primary station by under 1 °C, so most of the Open-Meteo gap comes from its grid cell, not the station.
+- Role: live and forward inputs, and a realistic forecast-quality check since January 2024. Reanalysis is the best case, so station observations supply historical inputs.
+
+5. Supplementary: opportunistic manual measurements (anecdotal)
+
+- When snowfall occurs, record the date, time, and location. When it stops, measure the snow depth at the same spot with a ruler and record the time again.
+- Purpose: a small set of real observations at the study area to compare against the station and the weather inputs. They are not a deliverable and not used to correct or calibrate anything, since the sample will be small and depends on weather.
+- Compare each reading with the station’s snowfall and depth for that day. The station reports once a day, so differences include timing and settling, and the station is not at the measured spot.
+- Because the measurement is taken when snowfall stops, it reflects new snow at that moment. Settling over the following hours will lower the depth the station records the next morning.
+
+6. Optional reserve: NRCS SNOTEL, Anchorage Hillside (GHCN ID USS0049M22S)
+
+- 634 m elevation and about 12 km from UAA, so it’s not representative of a lowland yard. Its only extra is snow water equivalent. Revisit only if SWE becomes necessary.
+
+7. Considered and set aside
+
+- Campbell Creek Science Center (USC00501220): closest to UAA (3.7 km) and has temperature, but depth coverage is only 0.30-0.66 per winter, and 0.00 in 2020.
+- Elmendorf AFB (USW00026401): depth only recently (0.22 in 2024, 0.70 in 2025), and precipitation and snowfall end in 1997.
+- Other CoCoRaHS stations (AK-AB-51, -62, -65, and -60): sparse, higher elevation, or closed.
+
+How the sources fit together
+
+- Historical backtesting: Forecast Office observations, with AK-AB-52 as an independent check on depth and Ted Stevens as a check on temperature and precipitation.
+- Realistic forecast check (2024 onward): Open-Meteo Previous Runs.
+- Live/forward use: Open-Meteo Forecast.
+- Local reality check: opportunistic manual measurements (anecdotal).
+
+Known limitations
+
+- Predictions are validated against station observations, not at a specific property. Nearby stations differ by a few cm typically and up to about 30 cm during heavy storms and melt-out, so yard-level accuracy is out of scope and listed as future work.
+- The primary station and Ted Stevens share the same snowfall and nearly the same depth, so the two do not independently confirm each other. AK-AB-52 is the only independent depth check.
+- Reanalysis inputs give best-case results. Real precipitation and snowfall forecasts weaken by days 2-3, and the forecast archive only covers about 2.7 winters.
+- Station readings are manual, with gaps and entry errors that need cleaning.
+- Manual measurements will be few, taken only when snow falls during the project window, and only comparable to the station loosely.
+
+Open items
+
+- Scan the Forecast Office depth series for stray zeros or jumps like those found in the AK-AB-52 file, and look at the Ted Stevens disagreement days (differences over 5 cm) to see whether they are errors or timing differences.
+- If you want to use history before 2015, run the per-winter coverage check on both stations first.
+- Confirm the date range you order and note the order date and end date.
+- Choose a consistent measurement spot and keep a simple log (date, snowfall start time, stop time, depth in cm).
