@@ -1,0 +1,33 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.env
+.ipynb_checkpoints/
+
+# ---------- Downloaded data (re-creatable by the ingest scripts) ----------
+data/raw/ghcnd/
+data/raw/ghcnh/
+data/raw/openmeteo/
+
+*.psv
+
+
+# ---------- Generated output ----------
+data/plots/
+
+# ---------- Personal config (contains home coordinates) ----------
+config/locations.json
+
+# ---------- OS / sync clutter (Windows + OneDrive, macOS) ----------
+Thumbs.db
+desktop.ini
+.DS_Store
+~$*
+
+# ---------- Editors ----------
+.vscode/
+.idea/
+*.swp
