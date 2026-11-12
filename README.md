@@ -3,8 +3,7 @@
 Data pipeline for a snow-depth prediction app targeting **Anchorage, Alaska**.
 The app's goal: advise when to shovel/clear snow at home.
 The planned model is a **Kalman filter** fed by a **learned snowfall-correction model**.
-
-This document covers the **data stage** (Modules 1–5: ingestion and merging) plus helper tools.
+This document covers the **data pipeline** (Modules 1–6: ingestion, merging and feature building) plus helper tools.
 
 ---
 
@@ -54,6 +53,7 @@ ai/
 ├── ingest_ghcnh.py              # Module 1b – GHCN-Hourly airport obs
 ├── ingest_openmeteo.py          # Module 2  – Open-Meteo archive + historical forecasts
 ├── merge_daily.py               # Module 5  – all sources on one daily timeline
+├── build_features.py            # Module 6  – modeling table (features, target, splits)
 ├── manual_location_input.py     # helper   – named coordinates
 ├── plots.py                     # helper   – quick-look charts
 ├── tests/                       # one-off check scripts (run from ai/, e.g. python tests/c.py)
@@ -68,7 +68,7 @@ ai/
     │   ├── ghcnd/               # daily station CSVs
     │   ├── ghcnh/               # hourly station CSVs
     │   └── openmeteo/           # <source>_<area>_hourly.csv
-    ├── processed/               # daily_<area>.csv from merge_daily.py
+    ├── processed/               # daily_<area>.csv and features_<area>.csv
     ├── manually_obtained/       # hand-downloaded reference files (CoCoRaHS exports, NCEI files)
     └── plots/                   # PNGs from plots.py --save
 ```
@@ -91,7 +91,10 @@ python ingest_openmeteo.py             # model data for every saved area
 # 3. Merge onto one daily timeline
 python merge_daily.py                  # writes data/processed/daily_airport.csv
 
-# 4. Look at it
+# 4. Build the modeling table
+python build_features.py               # writes data/processed/features_airport.csv
+
+# 5. Look at it
 python plots.py coverage
 python plots.py season --season 2024
 python plots.py compare
@@ -217,6 +220,40 @@ The default area is `airport`, because training compares model inputs with the s
 
 ---
 
+### Module 6 — `build_features.py` (modeling table)
+
+Turns the merged daily table into the table the models read. This is the last pipeline step.
+
+- **Rows:** winters 2016 onward, October to May.
+- **Target (`y_snow_mm`):** the station's measured daily snowfall.
+- **Features (`om_*`, `season_*`):** Open-Meteo archive only, because that is all the app has at
+  prediction time. Snowfall, precipitation, rain, rain share, temperature (mean/min/max/range),
+  hours of snow, the previous and next day's snowfall, the previous day's temperature, and the
+  position in the snow year. The list lives in `FEATURES` at the top of the script.
+- **Kalman observations:** `obs_snwd_mm` and its day-to-day change.
+- **CoCoRaHS columns (`cc_*`):** carried along for testing only, never used as features.
+- **Split by whole winters**, so no storm is divided between sets:
+
+| Split | Winters | Days | Days with snowfall | Total snowfall |
+|---|---|---|---|---|
+| `train` | 2016–2021 | 1,459 | 283 | 1,155 cm |
+| `val` | 2022–2023 | 487 | 118 | 607 cm |
+| `test` | 2024–2025 | 486 | 72 | 349 cm |
+| `unused` | current winter | — | — | — |
+
+- `usable` marks rows where every feature and the target are present (2,465 of 2,472).
+- Prints the split sizes, baseline errors, and each feature's correlation with the target.
+
+```bash
+python build_features.py                # airport point (training)
+python build_features.py --area uaa     # Open-Meteo inputs at another saved area
+```
+
+**Output:** `data/processed/features_<area>.csv`
+
+---
+
+
 ## Helpers
 
 ### `manual_location_input.py` — named coordinates
@@ -282,7 +319,7 @@ The repo tracks **code, docs and hand-collected data**. Anything a script can re
 | `data/manually_obtained/` | ✅ | Hand-downloaded files that no script re-creates (CoCoRaHS exports, NCEI reference CSV) |
 | `*.psv` (e.g. `data/manually_obtained/ghcn-h/GHCNh_USW00026451_por.psv`, 693 MB) | ❌ | Over GitHub's 100 MB file limit; re-downloadable from NCEI |
 | `data/raw/ghcnd/`, `data/raw/ghcnh/`, `data/raw/openmeteo/` | ❌ | Re-download anytime with the ingest scripts |
-| `data/processed/` | ❌ | Rebuild with `merge_daily.py` |
+| `data/processed/` | ❌ | Rebuild with `merge_daily.py` and `build_features.py` |
 | `data/plots/` | ❌ | Regenerate with `plots.py --save` |
 | `config/locations.json` | ❌ | Contains home coordinates |
 | `venv/`, `.venv/`, `__pycache__/`, `.vscode/`, `.idea/` | ❌ | Local environment / editor files |
@@ -297,6 +334,7 @@ python ingest_ghcnd.py
 python ingest_ghcnh.py
 python ingest_openmeteo.py
 python merge_daily.py
+python build_features.py
 ```
 
 **If something ignored was committed earlier**, git keeps tracking it. Stop tracking it without deleting the local copy:
@@ -368,6 +406,24 @@ git rm -r --cached data/raw/ghcnd data/raw/ghcnh data/raw/openmeteo data/process
 | `om_arch_*`, `om_fc_*`: `temp_mean_c`, `temp_min_c`, `temp_max_c` | °C | |
 | `om_arch_*`, `om_fc_*`: `snow_hours` | hours | |
 
+### `data/processed/features_<area>.csv` — one row per day, Oct–May, winter 2016 → now
+
+| Columns | Unit | Notes |
+|---|---|---|
+| `date`, `winter` | — | |
+| `split` | — | `train` / `val` / `test` / `unused` |
+| `usable` | bool | all features and target present |
+| `y_snow_mm` | mm | **target**: station daily snowfall |
+| `om_snowfall_mm`, `om_prcp_mm`, `om_rain_mm` | mm | features |
+| `om_rain_frac` | 0–1 | rain share of the day's precipitation |
+| `om_temp_mean_c`, `om_temp_min_c`, `om_temp_max_c`, `om_temp_range_c` | °C | features |
+| `om_snow_hours` | hours | feature |
+| `om_snowfall_prev_mm`, `om_snowfall_next_mm`, `om_temp_mean_prev_c` | mm / °C | neighbouring-day features |
+| `season_sin`, `season_cos` | −1 to 1 | position in the snow year (1 Oct = start) |
+| `obs_snwd_mm`, `obs_snwd_change_mm`, `obs_filled` | mm / bool | Kalman observations; not features |
+| `cc_snwd_mm`, `cc_snow_mm` | mm | held-out CoCoRaHS; not features |
+
+
 ---
 
 ## Data findings & decisions
@@ -407,6 +463,10 @@ git rm -r --cached data/raw/ghcnd data/raw/ghcnh data/raw/openmeteo data/process
 | Models never produce freezing-rain codes | 0 hours in all Open-Meteo pulls | Freezing-precip flag comes **only** from GHCNh (175 h airport, 375 h Elmendorf) |
 | Model grid elevations are fine | UAA-area point 47 m, airport 32 m | No elevation correction needed |
 | Archive data is short-range model output, not day-ahead forecasts | Open-Meteo method | Forecasts 1–3 days ahead will be less accurate than training data suggests; note in evaluation |
+| Open-Meteo snowfall is a fixed 7:1 conversion of its frozen precipitation | Ratio is exactly 7.0 on most snow days | Its snowfall column adds nothing beyond precipitation minus rain; the real ratio at CoCoRaHS is nearer 14:1 |
+| Using Open-Meteo snowfall as-is is off by 17–20 mm on a typical snow day | MAE per split: 17.1 / 20.3 / 18.0 mm (snow days), 6.6 / 9.3 / 5.8 mm (all days) | Baseline the correction model must beat |
+| Simple scaling does not help | × 1.21 fitted on train leaves MAE unchanged (17.1 → 17.7 mm) | The error is which days get snow, not the overall amount |
+| Open-Meteo shows snowfall on many days with none | False alarms on 18–22% of days; missed snow on ~1% | Correction model in two parts: does it snow, then how much |
 
 ### Modeling decisions so far
 
@@ -416,6 +476,10 @@ git rm -r --cached data/raw/ghcnd data/raw/ghcnh data/raw/openmeteo data/process
   ~5 cm uncertainty. The model takes no yard observations.
 - **Manual yard measurements:** kept out of training; used only as a spot check of final
   predictions (limitation: the model cannot learn a yard-specific offset).
+- **Split:** by whole winters. Train 2016–2021, validate 2022–2023, test 2024–2025.
+- **Correction model:** two parts, one deciding whether it snows that day and one predicting how much.
+- **Filters:** a standard Kalman filter on snow depth first, then an unscented Kalman filter
+  (depth plus settling rate) as a comparison.
 
 ---
 
@@ -442,8 +506,9 @@ git rm -r --cached data/raw/ghcnd data/raw/ghcnh data/raw/openmeteo data/process
 - [x] ~~Module 3 — CoCoRaHS ingest~~ → covered by Module 1
 - [x] ~~Module 4 — Manual yard measurement log~~ → not a model input; collected by hand for post-result evaluation only
 - [x] Module 5 — Align & merge onto one daily timeline
-- [ ] Module 6 — Feature engineering (correction-model features and target, Kalman observations)
-- [ ] Modeling — snowfall correction model → Kalman filter → shovel-window advisory
+- [x] Module 6 — Feature engineering (correction-model features and target, Kalman observations)
+- [ ] Modeling — snowfall correction model → standard Kalman filter (depth only) → shovel-window advisory
+- [ ] Comparison — unscented Kalman filter (depth + settling rate) vs the standard filter
 - [ ] Evaluation — CoCoRaHS / held-out winters, plus manual yard spot checks
 
 **Settings carried into modeling:** 5 cm snowfall alert threshold; wind excluded for now;
