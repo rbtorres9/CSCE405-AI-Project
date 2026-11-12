@@ -17,6 +17,8 @@ BASE_URL = "https://www.ncei.noaa.gov/access/services/data/v1"
 STATIONS = {
     "USC00500275": "anchorage_forecast_office",  # primary
     "USW00026451": "ted_stevens_airport",        # supplementary
+    "US1AKAB0052": "anchorage_4_7_ssw",
+
 }
 
 # GHCN element -> output column name (units with units=metric)
