@@ -1,7 +1,7 @@
 import pandas as pd
 
-a = pd.read_csv("../data/raw/ghcn/USC00500275_anchorage_forecast_office.csv", parse_dates=["date"])
-b = pd.read_csv("../data/raw/ghcn/USW00026451_ted_stevens_airport.csv", parse_dates=["date"])
+a = pd.read_csv("data/raw/ghcnd/USC00500275_anchorage_forecast_office.csv", parse_dates=["date"])
+b = pd.read_csv("data/raw/ghcnd/USW00026451_ted_stevens_airport.csv", parse_dates=["date"])
 m = a.merge(b, on="date", suffixes=("_fo", "_ap"))
 both = m.dropna(subset=["snwd_mm_fo", "snwd_mm_ap"])
 

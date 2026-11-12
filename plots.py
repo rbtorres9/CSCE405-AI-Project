@@ -292,7 +292,7 @@ def plot_coverage(area: str, th: dict, save: bool) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description="Quick-look charts for the snow pipeline data")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--area", default="yard", help="area key from manual_location_input.py list")
+    common.add_argument("--area", default="airport", help="area key from manual_location_input.py list")
     common.add_argument("--save", action="store_true", help="write PNG to data/plots/ instead of showing")
     common.add_argument("--dark", action="store_true", help="dark theme")
     sub = p.add_subparsers(dest="cmd", required=True)

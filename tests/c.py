@@ -19,3 +19,10 @@ for col in ("snwd_mm", "snow_mm"):
     compare(cc, "cocorahs", col)
 
 
+for shift in (-1, 0, 1):
+    s = cc["snow_mm"].shift(shift)
+    print(f"shift {shift:+d} day: corr={fo['snow_mm'].loc['2023-01-01':].corr(s):.3f}")
+
+fo3 = fo["snow_mm"].loc["2023-01-01":].rolling(3, min_periods=3).sum()
+cc3 = cc["snow_mm"].rolling(3, min_periods=3).sum()
+print(f"3-day totals: corr={fo3.corr(cc3):.3f}")

@@ -11,6 +11,8 @@ env/
 data/raw/ghcnd/
 data/raw/ghcnh/
 data/raw/openmeteo/
+data/processed/
+
 
 *.psv
 

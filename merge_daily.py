@@ -1,0 +1,149 @@
+"""
+Module 5 — Align & merge every source onto one daily timeline (Anchorage local days).
+
+Reads the raw CSVs from Modules 1, 1b and 2 and writes data/processed/daily_<area>.csv,
+one row per local calendar day. Prints coverage and per-winter snowfall totals per source.
+
+  python merge_daily.py                 # Open-Meteo point: airport (use this for training)
+  python merge_daily.py --area yard     # Open-Meteo point: your yard (use this for prediction)
+"""
+import argparse
+from pathlib import Path
+
+import pandas as pd
+
+RAW = Path("data/raw")
+OUT_DIR = Path("data/processed")
+LOCAL_TZ = "America/Anchorage"
+START = "2015-01-01"   # first year with hourly airport data and Open-Meteo archive
+
+DAILY_FILES = {
+    "fo": "USC00500275_*.csv",   # Forecast Office (primary)
+    "ap": "USW00026451_*.csv",   # airport (gap filler)
+    "cc": "US1AKAB0052_*.csv",   # CoCoRaHS (held-out test site)
+}
+CC_SHIFT_DAYS = -1   # CoCoRaHS reads at 07:00, so its 24-h totals belong mostly to the day before
+
+
+def one(folder: Path, pattern: str) -> Path:
+    hits = sorted(folder.glob(pattern))
+    if not hits:
+        raise SystemExit(f"No file matching {folder / pattern}. Run the ingest step first.")
+    return hits[0]
+
+
+def load_daily(key: str) -> pd.DataFrame:
+    return pd.read_csv(one(RAW / "ghcnd", DAILY_FILES[key]), parse_dates=["date"]).set_index("date")
+
+
+def load_hourly(path: Path) -> pd.DataFrame:
+    """Hourly CSV -> local-time index. Hours are labeled hour-ending, so step back 1 h:
+    the hour ending at local midnight then counts toward the day it happened in."""
+    h = pd.read_csv(path, low_memory=False)
+    ts = pd.to_datetime(h["ts_utc"], utc=True).dt.tz_convert(LOCAL_TZ).dt.tz_localize(None)
+    h.index = ts - pd.Timedelta(hours=1)
+    return h
+
+
+def as_bool(s: pd.Series) -> pd.Series:
+    return s.astype("boolean").fillna(False).astype(bool)
+
+
+def station_block() -> pd.DataFrame:
+    fo, ap, cc = load_daily("fo"), load_daily("ap"), load_daily("cc")
+    out = pd.DataFrame(index=fo.index.union(ap.index).union(cc.index))
+
+    # Ground truth: Forecast Office, gaps filled from the airport (same snowpack).
+    for col in ("snwd_mm", "snow_mm", "prcp_mm", "tmax_c", "tmin_c"):
+        out[f"obs_{col}"] = fo[col].combine_first(ap[col])
+    out["obs_filled"] = fo["snwd_mm"].isna() & ap["snwd_mm"].notna()
+
+    # CoCoRaHS: depth is an instant reading (no shift); 24-h totals move back one day.
+    out["cc_snwd_mm"] = cc["snwd_mm"]
+    for col in ("snow_mm", "prcp_mm", "snow_swe_mm"):
+        if col in cc:
+            out[f"cc_{col}"] = cc[col].shift(CC_SHIFT_DAYS, freq="D")
+    return out
+
+
+def airport_hourly_block() -> pd.DataFrame:
+    h = load_hourly(one(RAW / "ghcnh", "USW00026451_*_hourly.csv"))
+    d = h.resample("D")
+    return pd.DataFrame({
+        "ap_temp_mean_c": d["temp_c"].mean(),
+        "ap_temp_min_c": d["temp_c"].min(),
+        "ap_temp_max_c": d["temp_c"].max(),
+        "ap_prcp_mm": d["prcp_mm"].sum(min_count=1),
+        "ap_snow_hours": as_bool(h["snowing"]).resample("D").sum(),
+        "ap_snow_intensity_max": d["snow_intensity"].max(),
+        "ap_freezing_hours": as_bool(h["freezing_precip"]).resample("D").sum(),
+        "ap_hours_reported": d["temp_c"].count(),
+    })
+
+
+def openmeteo_block(source: str, area: str, prefix: str) -> pd.DataFrame | None:
+    path = RAW / "openmeteo" / f"{source}_{area}_hourly.csv"
+    if not path.exists():
+        print(f"Skipping {path.name} (not found)")
+        return None
+    h = load_hourly(path)
+    d = h.resample("D")
+    # Open-Meteo snow depth is left out on purpose: the archive's bias swings 0 to 43 cm
+    # between winters, and the forecast's depth is unreliable (near zero all of winter 2025-26).
+    return pd.DataFrame({
+        f"{prefix}_snowfall_mm": d["snowfall_mm"].sum(min_count=1),
+        f"{prefix}_prcp_mm": d["prcp_mm"].sum(min_count=1),
+        f"{prefix}_rain_mm": d["rain_mm"].sum(min_count=1),
+        f"{prefix}_temp_mean_c": d["temp_c"].mean(),
+        f"{prefix}_temp_min_c": d["temp_c"].min(),
+        f"{prefix}_temp_max_c": d["temp_c"].max(),
+        f"{prefix}_snow_hours": as_bool(h["snowing"]).resample("D").sum(),
+    })
+
+
+def report(df: pd.DataFrame) -> None:
+    print(f"\nRange: {df.index.min().date()} -> {df.index.max().date()} ({len(df)} days)")
+    cov = (df.drop(columns=["winter", "obs_filled"]).notna().mean() * 100).round(1)
+    print("Coverage % per column:")
+    print(cov.to_string())
+
+    cols = [c for c in ("obs_snow_mm", "cc_snow_mm", "om_arch_snowfall_mm", "om_fc_snowfall_mm") if c in df]
+    season = df[df.index.month.isin([10, 11, 12, 1, 2, 3, 4])]
+    totals = (season.groupby("winter")[cols].sum(min_count=1) / 10).round(0)
+    totals.columns = [c.replace("_mm", "_cm") for c in totals.columns]
+    print("\nSnowfall per winter, Oct-Apr (cm):")
+    print(totals.to_string())
+
+    temp = [c for c in ("ap_temp_mean_c", "om_arch_temp_mean_c", "om_fc_temp_mean_c") if c in df]
+    print("\nMean temperature per winter, Nov-Mar (°C):")
+    cold = df[df.index.month.isin([11, 12, 1, 2, 3])]
+    print(cold.groupby("winter")[temp].mean().round(1).to_string())
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Merge all sources onto one daily timeline")
+    p.add_argument("--area", default="airport", help="Open-Meteo area key (default: airport)")
+    args = p.parse_args()
+
+    blocks = [station_block(), airport_hourly_block()]
+    for source, prefix in (("archive", "om_arch"), ("forecast", "om_fc")):
+        block = openmeteo_block(source, args.area, prefix)
+        if block is not None:
+            blocks.append(block)
+
+    df = pd.concat(blocks, axis=1).sort_index()
+    df = df.loc[START:]
+    df = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq="D"))
+    df.index.name = "date"
+    df["obs_filled"] = df["obs_filled"].fillna(False).astype(bool)
+    df.insert(0, "winter", df.index.year - (df.index.month < 7))   # Jan 2025 -> winter 2024
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = OUT_DIR / f"daily_{args.area}.csv"
+    df.round(2).to_csv(out_path)
+    report(df)
+    print(f"\nSaved -> {out_path}")
+
+
+if __name__ == "__main__":
+    main()

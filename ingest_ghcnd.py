@@ -26,6 +26,7 @@ DATATYPES = {
     "SNWD": "snwd_mm",   # snow depth on ground
     "SNOW": "snow_mm",   # new snowfall
     "PRCP": "prcp_mm",   # precipitation (liquid equivalent)
+    "WESF": "snow_swe_mm", # water equivalent of new snowfall (CoCoRaHS reports it)
     "TMAX": "tmax_c",
     "TMIN": "tmin_c",
 }
