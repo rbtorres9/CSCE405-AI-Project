@@ -18,8 +18,6 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from manual_location_input import LOCATIONS_FILE, PRIVATE_FILE, read_file
-
 HOURLY_VARS = [
     "temperature_2m", "dew_point_2m", "relative_humidity_2m",
     "precipitation", "rain", "snowfall", "snow_depth",
@@ -41,8 +39,25 @@ SNOW_CODES = {71: 1, 77: 1, 85: 1, 73: 2, 75: 3, 86: 3}
 FREEZING_CODES = {56, 57, 66, 67}
 
 DEFAULTS_FILE = Path("config/default_locations.json")
+LOCATIONS_FILE = Path("config/locations.json")           # must match manual_location_input.py
+PRIVATE_FILE = Path("config/locations_private.json")     # must match manual_location_input.py
+
 RAW_DIR = Path("data/raw/openmeteo")
 LOCAL_TZ = "America/Anchorage"
+
+# local JSON reader (missing file = no areas)
+
+def read_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def default_areas() -> dict:
+    """Station points from config/default_locations.json."""
+    with DEFAULTS_FILE.open(encoding="utf-8") as f:
+        return json.load(f)
 
 # rate-limit handling
 MAX_RETRIES = 3   # retries per request on HTTP 429
@@ -60,6 +75,9 @@ def request_hourly(url: str, params: dict, label: str):
         if r.status_code != 429 or attempt == MAX_RETRIES:
             break
         wait = 65 * attempt
+
+        print(f"  rate limited, waiting {wait}s (attempt {attempt}/{MAX_RETRIES})")
+        time.sleep(wait)
 
     if r.status_code != 200:
         try:
@@ -138,12 +156,6 @@ def parser(description: str) -> argparse.ArgumentParser:
     return p
 
 
-def default_areas() -> dict:
-    """Station points from config/default_locations.json."""
-    with DEFAULTS_FILE.open(encoding="utf-8") as f:
-        return json.load(f)
-
-
 def select_areas(keys: list[str] | None, private: bool = False) -> dict:
     """
     Without --private: default stations + config/locations.json.
@@ -151,8 +163,8 @@ def select_areas(keys: list[str] | None, private: bool = False) -> dict:
     --areas then picks names from that set. Unknown names stop the script.
     """
     defaults = default_areas()
-    shareable = {**defaults, **{k: v for k, v in read_file(LOCATIONS_FILE).items() if k not in defaults}}
-    private_areas = {k: v for k, v in read_file(PRIVATE_FILE).items() if k not in shareable}
+    shareable = {**defaults, **{k: v for k, v in read_json(LOCATIONS_FILE).items() if k not in defaults}}
+    private_areas = {k: v for k, v in read_json(PRIVATE_FILE).items() if k not in shareable}    
     areas = private_areas if private else shareable
     if not areas:
         raise SystemExit(f"No areas saved in {PRIVATE_FILE if private else LOCATIONS_FILE}. "
@@ -160,8 +172,6 @@ def select_areas(keys: list[str] | None, private: bool = False) -> dict:
     if keys:
         missing = set(keys) - set(areas)
         if missing:
-            if missing & set(other):
-                hint = " (private area: add --private)" if not private else " (not private: drop --private)"
             raise SystemExit(f"Unknown area(s): {', '.join(sorted(missing))}. "
                              f"Available: {', '.join(areas) or 'none'}")
         areas = {k: v for k, v in areas.items() if k in keys}

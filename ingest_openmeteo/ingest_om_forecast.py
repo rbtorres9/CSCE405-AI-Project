@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from ingest_openmeteo import openmeteo_common as om
+import openmeteo_common as om
 
 URL = "https://api.open-meteo.com/v1/forecast"
 OUT_DIR = om.RAW_DIR / "live_forecast"

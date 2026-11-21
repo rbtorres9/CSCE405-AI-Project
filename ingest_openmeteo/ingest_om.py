@@ -16,11 +16,14 @@ import argparse
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+
+HERE = Path(__file__).resolve().parent
 SCRIPTS = [
-    "ingest_openmeteo.ingest_om_archive",
-    "ingest_openmeteo.ingest_om_hist_forecast",
-    "ingest_openmeteo.ingest_om_forecast",
+    HERE / "ingest_om_archive.py",
+    HERE / "ingest_om_hist_forecast.py",
+    HERE / "ingest_om_forecast.py",
 ]
 
 
@@ -32,13 +35,13 @@ def main() -> None:
     extra = ["--private"] if args.private else []
 
     results = []
-    for module in SCRIPTS:
-        print(f"\n######## {' '.join([module, *extra])} ########", flush=True)
+    for script in SCRIPTS:
+        print(f"\n######## {' '.join([script.name, *extra])} ########", flush=True)
         start = time.monotonic()
-        code = subprocess.run([sys.executable, "-m", module, *extra]).returncode
+        code = subprocess.run([sys.executable, str(script), *extra]).returncode
         minutes = (time.monotonic() - start) / 60
-        results.append((module, code, minutes))
-
+        results.append((script.name, code, minutes))
+        
     print("\n######## Summary ########")
     for module, code, minutes in results:
         status = "ok" if code == 0 else f"FAILED (exit code {code})"

@@ -8,7 +8,7 @@ Output: data/raw/openmeteo/historical_forecast/historical_forecast_<area>_hourly
 """
 from datetime import date, timedelta
 
-from ingest_openmeteo import openmeteo_common as om
+import openmeteo_common as om
 
 URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 OUT_DIR = om.RAW_DIR / "historical_forecast"
@@ -23,7 +23,11 @@ def main() -> None:
     for point, loc in om.select_areas(args.areas, args.private).items():
         label = f"historical_forecast/{point}"
         print(f"Fetching {label} ({loc['name']})...")
-        raw, units, elevation = om.fetch_years(URL, label, loc["lat"], loc["lon"], args.start_year, end_date)
+        try:
+            raw, units, elevation = om.fetch_years(URL, label, loc["lat"], loc["lon"], args.start_year, end_date)
+        except ValueError as e:   # every year failed for this area
+            print(f"  skipping area: {e}")
+            continue
         out_path = OUT_DIR / f"historical_forecast_{point}_hourly.csv"
         om.save(om.clean(raw, units), out_path, label, units, elevation)
 

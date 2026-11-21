@@ -8,7 +8,7 @@ Training inputs for the correction model. Output: data/raw/openmeteo/archive_<ar
 """
 from datetime import date, timedelta
 
-from ingest_openmeteo import openmeteo_common as om
+import openmeteo_common as om
 
 URL = "https://archive-api.open-meteo.com/v1/archive"
 LAG_DAYS = 6   # reanalysis lags ~5 days behind today
