@@ -1,0 +1,17 @@
+{
+  "airport": {
+    "name": "Ted Stevens Airport",
+    "lat": 61.1744,
+    "lon": -149.9964
+  },
+  "forecast_office": {
+    "name": "Anchorage Forecast Office",
+    "lat": 61.1561,
+    "lon": -149.9847
+  },
+  "anchorage_4_7_ssw": {
+    "name": "Anchorage 4.7 SSW (AK-AB-52)",
+    "lat": 61.1529,
+    "lon": -149.9346
+  }
+}

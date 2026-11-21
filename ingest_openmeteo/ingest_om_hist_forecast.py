@@ -1,0 +1,32 @@
+"""
+Module 2b — Open-Meteo Historical Forecast API (stitched short-range model runs).
+
+Matches the archive from winter 2022 on (see README "Open-Meteo" findings); kept for comparison.
+Output: data/raw/openmeteo/historical_forecast/historical_forecast_<area>_hourly.csv
+
+  python ingest_om_hist_forecast.py                # every saved area, 2022 -> yesterday
+"""
+from datetime import date, timedelta
+
+from ingest_openmeteo import openmeteo_common as om
+
+URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+OUT_DIR = om.RAW_DIR / "historical_forecast"
+
+
+def main() -> None:
+    p = om.parser("Download Open-Meteo historical forecasts for Anchorage")
+    p.add_argument("--start-year", type=int, default=2022)
+    args = p.parse_args()
+
+    end_date = date.today() - timedelta(days=1)
+    for point, loc in om.select_areas(args.areas, args.private).items():
+        label = f"historical_forecast/{point}"
+        print(f"Fetching {label} ({loc['name']})...")
+        raw, units, elevation = om.fetch_years(URL, label, loc["lat"], loc["lon"], args.start_year, end_date)
+        out_path = OUT_DIR / f"historical_forecast_{point}_hourly.csv"
+        om.save(om.clean(raw, units), out_path, label, units, elevation)
+
+
+if __name__ == "__main__":
+    main()

@@ -2,58 +2,49 @@
 Location helper: name a coordinate once, and every ingest script uses it.
 
 Usage:
-  python manual_location_input.py                              # interactive: prompts for name + coordinates
-  python manual_location_input.py add "My Yard" 61.1897 -149.8247
-  python manual_location_input.py add "My Yard" 61.19 -149.82 --force   # overwrite an existing area
+  python manual_location_input.py                 # add or overwrite an area (prompts for name + coordinates)
   python manual_location_input.py list
   python manual_location_input.py remove my_yard
 
-Area names become file-safe keys: "My Yard" -> my_yard
+Area names: lowercase letters, numbers and underscores (my_yard, lot_2).
 Output files then look like: data/raw/openmeteo/archive_my_yard_hourly.csv
 """
+
 import argparse
 import json
-import math
 import re
 from pathlib import Path
 
-LOCATIONS_FILE = Path("config/locations.json")
-ANCHORAGE = (61.2181, -149.9003)  # downtown, used only for a sanity warning
-WARN_KM = 100
+LOCATIONS_FILE = Path("config/locations.json")          # shareable areas
+PRIVATE_FILE = Path("config/locations_private.json")    # private areas (e.g. home), gitignored
 
-# Seeded on first use; the airport point is needed later for the bias check against GHCNh.
-DEFAULTS = {
-    "airport": {"name": "Ted Stevens Airport", "lat": 61.1744, "lon": -149.9964},
-}
+# accept file-safe names only (they become file names)
+NAME_PATTERN = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
 
-
-def slugify(name: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
-    if not slug:
-        raise ValueError("Area name must contain letters or numbers")
-    return slug
+def check_name(name: str) -> str:
+    """Area names go straight into file names, so only lowercase letters, digits and single underscores."""
+    name = name.strip()
+    if not NAME_PATTERN.fullmatch(name):
+        raise ValueError(f"Invalid area name '{name}'. Use lowercase letters, numbers and underscores, e.g. my_yard")
+    return name
 
 
-def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Great-circle distance (haversine)."""
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * 6371.0 * math.asin(math.sqrt(a))
+def read_file(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
 
 
-def save_locations(locs: dict) -> None:
-    LOCATIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with LOCATIONS_FILE.open("w", encoding="utf-8") as f:
+def write_file(path: Path, locs: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
         json.dump(locs, f, indent=2)
 
 
 def load_locations() -> dict:
-    if not LOCATIONS_FILE.exists():
-        save_locations(dict(DEFAULTS))
-        print(f"Created {LOCATIONS_FILE} with default locations")
-    with LOCATIONS_FILE.open(encoding="utf-8") as f:
-        return json.load(f)
+    """Shareable and private areas together. The ingest scripts read this."""
+    return {**read_file(LOCATIONS_FILE), **read_file(PRIVATE_FILE)}
 
 
 def validate(lat: float, lon: float) -> None:
@@ -61,10 +52,6 @@ def validate(lat: float, lon: float) -> None:
         raise ValueError(f"Latitude {lat} out of range (-90..90)")
     if not -180 <= lon <= 180:
         raise ValueError(f"Longitude {lon} out of range (-180..180)")
-    d = distance_km(lat, lon, *ANCHORAGE)
-    if d > WARN_KM:
-        print(f"Warning: {d:.0f} km from downtown Anchorage. "
-              f"Anchorage longitude should be negative (about -149.9).")
 
 
 def parse_coords(text: str) -> tuple[float, float]:
@@ -75,67 +62,69 @@ def parse_coords(text: str) -> tuple[float, float]:
     return float(parts[0]), float(parts[1])
 
 
-def add_location(name: str, lat: float, lon: float, force: bool = False) -> str:
+def add_location(name: str, lat: float, lon: float, private: bool) -> str:
+    """Saves the area, replacing any existing one with the same name (interactive() asks first)."""
+    name = check_name(name)
     validate(lat, lon)
-    locs = load_locations()
-    slug = slugify(name)
-    if slug in locs and not force:
-        raise ValueError(f"'{slug}' already exists ({locs[slug]}). Use --force to overwrite.")
-    locs[slug] = {"name": name.strip(), "lat": round(lat, 5), "lon": round(lon, 5)}
-    save_locations(locs)
-    print(f"Saved '{slug}' -> {lat:.5f}, {lon:.5f}")
-    return slug
+    target, other = (PRIVATE_FILE, LOCATIONS_FILE) if private else (LOCATIONS_FILE, PRIVATE_FILE)
+
+    # a name lives in one file only: drop it from the other file if it was there
+    other_locs = read_file(other)
+    if name in other_locs:
+        del other_locs[name]
+        write_file(other, other_locs)
+
+    locs = read_file(target)
+    locs[name] = {"name": name, "lat": round(lat, 5), "lon": round(lon, 5)}
+    write_file(target, locs)
+    print(f"Saved '{name}' -> {lat:.5f}, {lon:.5f} in {target}")
+    return name
 
 
-def remove_location(slug: str) -> None:
-    locs = load_locations()
-    if slug not in locs:
-        raise ValueError(f"No area '{slug}'. Run: python manual_location_input.py list")
-    del locs[slug]
-    save_locations(locs)
-    print(f"Removed '{slug}'")
+def remove_location(name: str) -> None:
+    for path in (LOCATIONS_FILE, PRIVATE_FILE):
+        locs = read_file(path)
+        if name in locs:
+            del locs[name]
+            write_file(path, locs)
+            print(f"Removed '{name}' from {path}")
+            return
+    raise ValueError(f"No area '{name}'. Run: python manual_location_input.py list")
 
 
 def list_locations() -> None:
-    locs = load_locations()
-    print(f"{'key':20s} {'name':28s} {'lat':>10s} {'lon':>11s} {'km to downtown':>15s}")
-    for slug, loc in locs.items():
-        d = distance_km(loc["lat"], loc["lon"], *ANCHORAGE)
-        print(f"{slug:20s} {loc['name']:28s} {loc['lat']:10.5f} {loc['lon']:11.5f} {d:15.1f}")
+    private = read_file(PRIVATE_FILE)
+    print(f"{'name':20s} {'lat':>10s} {'lon':>11s}  private")
+    for name, loc in load_locations().items():
+        print(f"{name:20s} {loc['lat']:10.5f} {loc['lon']:11.5f}  {'yes' if name in private else 'no'}")
+
 
 
 def interactive() -> None:
-    name = input("Area name (e.g. My Yard): ").strip()
+    name = check_name(input("Area name (e.g. my_yard): "))
+    existing = load_locations().get(name)
+    if existing:
+        answer = input(f"'{name}' already exists ({existing['lat']}, {existing['lon']}). Overwrite? [y/N]: ")
+        if answer.strip().lower() != "y":
+            print("Nothing saved.")
+            return
     lat, lon = parse_coords(input("Coordinates (paste 'lat, lon' from Google Maps): "))
-    try:
-        add_location(name, lat, lon)
-    except ValueError as e:
-        if "already exists" in str(e) and input(f"{e}\nOverwrite? [y/N]: ").lower() == "y":
-            add_location(name, lat, lon, force=True)
-        else:
-            raise
+    private = input("Private area? [Y/n]: ").strip().lower() != "n"
+    add_location(name, lat, lon, private)
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Manage named coordinates for the snow pipeline")
     sub = p.add_subparsers(dest="cmd")
 
-    a = sub.add_parser("add", help="add or update an area")
-    a.add_argument("name")
-    a.add_argument("lat", type=float)
-    a.add_argument("lon", type=float)
-    a.add_argument("--force", action="store_true", help="overwrite if it exists")
-
-    r = sub.add_parser("remove", help="remove an area by key")
-    r.add_argument("key")
+    r = sub.add_parser("remove", help="remove an area by name")
+    r.add_argument("name")
 
     sub.add_parser("list", help="show saved areas")
 
     args = p.parse_args()
-    if args.cmd == "add":
-        add_location(args.name, args.lat, args.lon, args.force)
-    elif args.cmd == "remove":
-        remove_location(args.key)
+    if args.cmd == "remove":
+        remove_location(args.name)
     elif args.cmd == "list":
         list_locations()
     else:

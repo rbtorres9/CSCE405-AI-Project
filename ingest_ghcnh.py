@@ -1,5 +1,5 @@
 """
-Module 1b — GHCN-Hourly (GHCNh) ingestion for Anchorage airport stations.
+Module 1b — GHCN-Hourly (GHCNh) ingestion for Anchorage airport station
 
 Downloads yearly PSV files, prints the quality codes and weather codes it finds
 (so we can decide what to mask), adds a 'snowing' flag, collapses the
@@ -18,7 +18,6 @@ BASE = "https://www.ncei.noaa.gov/oa/global-historical-climatology-network/hourl
 
 STATIONS = {
     "USW00026451": "ted_stevens_airport",  # main hourly source
-    "USW00026401": "elmendorf_afb",        # backup for gaps
 }
 
 FIELDS = ["temperature", "dew_point_temperature", "relative_humidity", "precipitation", "snow_depth"]

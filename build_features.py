@@ -56,7 +56,12 @@ def build(daily: pd.DataFrame) -> pd.DataFrame:
     out["om_temp_mean_prev_c"] = out["om_temp_mean_c"].shift(1)
 
     # Position in the snow year (1 Oct = 0) as a smooth cycle.
-    day_of_season = (out.index.day_of_year - 274) % 365
+    # count days from 1 Oct of each winter's start year (leap-year safe) ---
+    idx = out.index
+    season_start = pd.to_datetime(pd.DataFrame({
+        "year": idx.year - (idx.month < 10).astype(int),
+        "month": 10, "day": 1}))
+    day_of_season = (idx - pd.DatetimeIndex(season_start)).days
     out["season_sin"] = np.sin(2 * np.pi * day_of_season / 365)
     out["season_cos"] = np.cos(2 * np.pi * day_of_season / 365)
 
