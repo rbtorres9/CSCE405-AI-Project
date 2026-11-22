@@ -158,7 +158,7 @@ def summarize(h: pd.DataFrame, name: str) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Download GHCN-Hourly for Anchorage airports")
-    p.add_argument("--start-year", type=int, default=2015)
+    p.add_argument("--start-year", type=int, default=2000)
     p.add_argument("--end-year", type=int, default=date.today().year)
     args = p.parse_args()
 

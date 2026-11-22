@@ -1,7 +1,7 @@
 """
 Shared code for the Open-Meteo ingest scripts (Module 2).
 
-  ingest_om_archive.py           Historical Weather API  -> data/raw/openmeteo/
+  ingest_om_archive.py           Historical Weather API  -> data/raw/openmeteo/archive/
   ingest_om_hist_forecast.py     Historical Forecast API -> data/raw/openmeteo/historical_forecast/
   ingest_om_forecast.py          Forecast API (live)     -> data/raw/openmeteo/live_forecast/
 

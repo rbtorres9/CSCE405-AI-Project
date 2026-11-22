@@ -19,9 +19,24 @@ available. It reflects the scripts as of 22 Nov 2026, after the switch to source
 |---|---|---|---|---|
 | `data/raw/ghcnd/<station>_<name>.csv` | GHCN-Daily (NCEI Access Data Service) | 7 (`DATE` + 6 elements) | `station` | `WESD`, `TOBS`, `WT**` weather types, wind |
 | `data/raw/ghcnh/USW00026451_ted_stevens_airport_hourly.csv` | GHCN-Hourly (PSV by year) | 5 | `ts_utc`, `ts_local`, `station`, 3 weather flags | wind, visibility, `wet_bulb_temperature`, `pres_wx_AW*`, multi-hour precipitation |
-| `data/raw/openmeteo/archive_<area>_hourly.csv` | Open-Meteo Historical Weather API | 10 (`time` + 9 variables) | `ts_local`, 3 weather flags | wind, pressure, `apparent_temperature`, soil |
+| `data/raw/openmeteo/archive/archive_<area>_hourly.csv` | Open-Meteo Historical Weather API | 10 (`time` + 9 variables) | `ts_local`, 3 weather flags | wind, pressure, `apparent_temperature`, soil |
 | `data/raw/openmeteo/historical_forecast/historical_forecast_<area>_hourly.csv` | Open-Meteo Historical Forecast API | 10 | `ts_local`, 3 weather flags | as forecast below |
 | `data/raw/openmeteo/live_forecast/live_forecast_<area>_hourly.csv` | Open-Meteo Forecast API | 10 | `ts_local`, `fetched_utc`, 3 weather flags | `showers`, `freezing_level_height`, `precipitation_probability`, wind |
+
+### Default date ranges
+
+What each script fetches when run with no options. All end dates move with today's date.
+
+| Script | Default start | Default end | Option to change | Notes |
+|---|---|---|---|---|
+| `ingest_ghcnd.py` | 2000-01-01 | today | `--start-year`, `--end-year` | One request per year per station |
+| `ingest_ghcnh.py` | 2000-01-01 | current year | `--start-year`, `--end-year` | Stations listed in `STATIONS` only; files from removed stations are not deleted |
+| `ingest_om_archive.py` | 2000-01-01 | today − 6 days | `--start-year` | Archive reaches back to 1940; earlier than 2000 has no station truth to train against |
+| `ingest_om_hist_forecast.py` | 2000-01-01 | yesterday | `--start-year` | API data only exists from 2021–2022, so earlier years come back empty |
+| `ingest_om_forecast.py` | 1 day back | 7 days ahead | `--past-days` (0–92), `--forecast-days` (1–16) | Rolling window; each run overwrites the file |
+
+`ingest_om.py` runs the three Open-Meteo scripts with these defaults and passes on only `--private`.
+Run every ingest script from the project root: output and config paths are relative to the folder you run from.
 
 ---
 
@@ -136,6 +151,10 @@ Request: `hourly=temperature_2m,dew_point_2m,relative_humidity_2m,precipitation,
 `timezone=GMT`, no unit parameters (so the API defaults apply). All three files have the same columns;
 the live forecast adds `fetched_utc`.
 
+Each API saves to its own subfolder of `data/raw/openmeteo/`, named the same as the file prefix:
+`archive/`, `historical_forecast/`, `live_forecast/`.
+
+
 ### Columns in the CSVs
 
 | CSV column | Source field | Unit (API default) | Treatment |
@@ -208,6 +227,11 @@ in the request they stay at the defaults above.
 Snowfall and snow depth now differ in unit between sources (mm vs cm vs m), so any comparison has to
 convert first. `merge_daily.py`, `plots.py` and `tests/` still expect the old converted names and need
 updating (pending).
+
+They also read Open-Meteo files from `data/raw/openmeteo/<source>_<area>_hourly.csv`; the files now
+live at `data/raw/openmeteo/<source>/<source>_<area>_hourly.csv`, with `<source>` one of `archive`,
+`historical_forecast`, `live_forecast`.
+
 
 ---
 

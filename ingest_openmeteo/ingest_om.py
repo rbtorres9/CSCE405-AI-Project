@@ -20,6 +20,7 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 SCRIPTS = [
     HERE / "ingest_om_archive.py",
     HERE / "ingest_om_hist_forecast.py",
@@ -38,7 +39,7 @@ def main() -> None:
     for script in SCRIPTS:
         print(f"\n######## {' '.join([script.name, *extra])} ########", flush=True)
         start = time.monotonic()
-        code = subprocess.run([sys.executable, str(script), *extra]).returncode
+        code = subprocess.run([sys.executable, str(script), *extra], cwd=ROOT).returncode
         minutes = (time.monotonic() - start) / 60
         results.append((script.name, code, minutes))
         
