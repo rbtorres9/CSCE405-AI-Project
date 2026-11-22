@@ -21,15 +21,15 @@ STATIONS = {
 
 }
 
-# GHCN element -> output column name (units with units=metric)
-DATATYPES = {
-    "SNWD": "snwd_mm",   # snow depth on ground
-    "SNOW": "snow_mm",   # new snowfall
-    "PRCP": "prcp_mm",   # precipitation (liquid equivalent)
-    "WESF": "snow_swe_mm", # water equivalent of new snowfall (CoCoRaHS reports it)
-    "TMAX": "tmax_c",
-    "TMIN": "tmin_c",
-}
+# GHCN elements, saved under their own names (units with units=metric)
+DATATYPES = [
+    "SNWD",   # snow depth on ground, mm
+    "SNOW",   # new snowfall, mm
+    "PRCP",   # precipitation (liquid equivalent), mm
+    "WESF",   # water equivalent of new snowfall, mm (CoCoRaHS reports it)
+    "TMAX",   # max temperature, °C
+    "TMIN",   # min temperature, °C
+]
 
 RAW_DIR = Path("data/raw/ghcnd")
 
@@ -69,11 +69,11 @@ def fetch_station(station_id: str, start_year: int, end_year: int) -> pd.DataFra
 
 def clean(raw: pd.DataFrame) -> pd.DataFrame:
     """Numeric conversion, quality-flag masking, full daily calendar."""
-    out = pd.DataFrame({"date": pd.to_datetime(raw["DATE"])})
+    out = pd.DataFrame({"DATE": pd.to_datetime(raw["DATE"])})
 
-    for element, col in DATATYPES.items():
+    for element in DATATYPES:
         if element not in raw:
-            out[col] = float("nan")
+            out[element] = float("nan")
             continue
         values = pd.to_numeric(raw[element], errors="coerce")
 
@@ -84,27 +84,27 @@ def clean(raw: pd.DataFrame) -> pd.DataFrame:
             qflag = raw[attr_col].fillna("").str.split(",").str[1].fillna("").str.strip()
             values = values.mask(qflag != "")
 
-        out[col] = values
+        out[element] = values
 
-    out = out.drop_duplicates("date").set_index("date").sort_index()
+    out = out.drop_duplicates("DATE").set_index("DATE").sort_index()
 
     # Every calendar day gets a row; missing days become NaN (the Kalman step needs this).
     full_range = pd.date_range(out.index.min(), out.index.max(), freq="D")
     out = out.reindex(full_range)
-    out.index.name = "date"
+    out.index.name = "DATE"
     return out.reset_index()
 
 
 def summarize(df: pd.DataFrame, name: str) -> None:
     """Quick sanity report."""
     print(f"\n== {name} ==")
-    print(f"Range: {df['date'].min().date()} -> {df['date'].max().date()} ({len(df)} days)")
-    coverage = (df.drop(columns="date").notna().mean() * 100).round(1)
+    print(f"Range: {df['DATE'].min().date()} -> {df['DATE'].max().date()} ({len(df)} days)")
+    coverage = (df.drop(columns="DATE").notna().mean() * 100).round(1)
     print("Coverage % per column:")
     print(coverage.to_string())
-    winter = df[df["date"].dt.month.isin([12, 1, 2, 3])]
-    print(f"Median winter snow depth (mm): {winter['snwd_mm'].median()}")
-    print(f"Max snow depth (mm): {df['snwd_mm'].max()}")
+    winter = df[df["DATE"].dt.month.isin([12, 1, 2, 3])]
+    print(f"Median winter snow depth (mm): {winter['SNWD'].median()}")
+    print(f"Max snow depth (mm): {df['SNWD'].max()}")
 
 
 def main() -> None:

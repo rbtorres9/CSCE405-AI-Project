@@ -5,9 +5,9 @@ Shared code for the Open-Meteo ingest scripts (Module 2).
   ingest_om_hist_forecast.py     Historical Forecast API -> data/raw/openmeteo/historical_forecast/
   ingest_om_forecast.py          Forecast API (live)     -> data/raw/openmeteo/live_forecast/
 
-Each script only decides the URL and the dates; requesting, unit conversion,
+Each script only decides the URL and the dates; requesting, the unit check,
 weather-code flags, the summary and saving all live here so the three outputs
-have identical columns.
+have identical columns. Columns keep the API's variable names and units.
 """
 import argparse
 import time
@@ -24,13 +24,6 @@ HOURLY_VARS = [
     "weather_code", "cloud_cover",
 ]
 
-# Open-Meteo variable -> pipeline column. Length variables are converted to mm.
-RENAME = {
-    "temperature_2m": "temp_c",
-    "dew_point_2m": "dewpt_c",
-    "relative_humidity_2m": "rh_pct",
-    "cloud_cover": "cloud_pct",
-}
 LENGTH_VARS = {"precipitation": "prcp_mm", "rain": "rain_mm", "snowfall": "snowfall_mm", "snow_depth": "snwd_mm"}
 TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "inch": 25.4}
 
@@ -112,39 +105,36 @@ def fetch_years(url: str, label: str, lat: float, lon: float, start_year: int, e
 
 
 def clean(df: pd.DataFrame, units: dict) -> pd.DataFrame:
-    out = pd.DataFrame({"ts_utc": pd.to_datetime(df["time"], utc=True)})
+    out = pd.DataFrame({"time": pd.to_datetime(df["time"], utc=True)})
 
-    for var, col in RENAME.items():
-        out[col] = pd.to_numeric(df.get(var), errors="coerce")
-
-    for var, col in LENGTH_VARS.items():
-        factor = TO_MM[units[var]]  # fails loudly if the API reports an unexpected unit
-        out[col] = pd.to_numeric(df[var], errors="coerce") * factor
+    for var in HOURLY_VARS:
+        if var != "weather_code":
+            out[var] = pd.to_numeric(df.get(var), errors="coerce")
 
     wx = pd.to_numeric(df["weather_code"], errors="coerce")
     intensity = wx.map(SNOW_CODES).fillna(0).where(wx.notna())
-    out["wx_code"] = wx.astype("Int64")
+    out["weather_code"] = wx.astype("Int64")
     out["snow_intensity"] = intensity.astype("Int64")
     out["snowing"] = (out["snow_intensity"] > 0).astype("boolean")
     out["freezing_precip"] = wx.isin(FREEZING_CODES).where(wx.notna()).astype("boolean")
 
-    out = out.drop_duplicates("ts_utc").sort_values("ts_utc").reset_index(drop=True)
-    out.insert(1, "ts_local", out["ts_utc"].dt.tz_convert(LOCAL_TZ))
+    out = out.drop_duplicates("time").sort_values("time").reset_index(drop=True)
+    out.insert(1, "ts_local", out["time"].dt.tz_convert(LOCAL_TZ))
     return out
 
 
 def summarize(h: pd.DataFrame, label: str, units: dict, elevation) -> None:
     print(f"\n== {label} ==")
-    print(f"Range: {h['ts_utc'].min()} -> {h['ts_utc'].max()} ({len(h)} hours)")
+    print(f"Range: {h['time'].min()} -> {h['time'].max()} ({len(h)} hours)")
     print(f"Model grid elevation: {elevation} m")
     print(f"API units: snowfall={units['snowfall']}, snow_depth={units['snow_depth']}, precip={units['precipitation']}")
-    cov = (h.drop(columns=["ts_utc", "ts_local"]).notna().mean() * 100).round(1)
+    cov = (h.drop(columns=["time", "ts_local"]).notna().mean() * 100).round(1)
     print("Coverage % per column:")
     print(cov.to_string())
     print(f"Hours flagged snowing: {int(h['snowing'].fillna(False).sum())}")
     print(f"Hours flagged freezing precip: {int(h['freezing_precip'].fillna(False).sum())}")
-    winter = h[h["ts_utc"].dt.month.isin([12, 1, 2, 3])]
-    print(f"Median winter snow depth (mm): {winter['snwd_mm'].median()}")
+    winter = h[h["time"].dt.month.isin([12, 1, 2, 3])]
+    print(f"Median winter snow depth (m): {winter['snow_depth'].median()}")
 
 
 def parser(description: str) -> argparse.ArgumentParser:
