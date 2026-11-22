@@ -127,13 +127,14 @@ def to_hourly(obs: pd.DataFrame) -> pd.DataFrame:
     g = obs.groupby(bucket)
 
     hourly = pd.DataFrame({
-        "temp_c":   g["temperature"].mean(),
-        "dewpt_c":  g["dew_point_temperature"].mean(),
-        "rh_pct":   g["relative_humidity"].mean(),
-        "prcp_mm":  g["precipitation"].max(),
-        "snwd_mm":  g["snow_depth"].last(),   # last non-null reading in the hour
+        "temperature":           g["temperature"].mean(),            # °C
+        "dew_point_temperature": g["dew_point_temperature"].mean(),  # °C
+        "relative_humidity":     g["relative_humidity"].mean(),      # %
+        "precipitation":         g["precipitation"].max(),           # mm
+        "snow_depth":            g["snow_depth"].last(),             # mm, last non-null reading in the hour
         "snow_intensity":  g["snow_intensity"].max(),
-        "freezing_precip": g["freezing_precip"].any(),    })
+        "freezing_precip": g["freezing_precip"].any(),    
+    })
 
     full = pd.date_range(hourly.index.min(), hourly.index.max(), freq="h", tz="UTC")
     hourly = hourly.reindex(full)
@@ -153,8 +154,7 @@ def summarize(h: pd.DataFrame, name: str) -> None:
     print(cov.to_string())
     print(f"Hours flagged snowing: {int(h['snowing'].fillna(False).sum())}")
     print(f"Hours flagged freezing precip: {int(h['freezing_precip'].fillna(False).sum())}")
-    print(f"Hours with a snow depth reading: {int(h['snwd_mm'].notna().sum())}")
-
+    print(f"Hours with a snow depth reading: {int(h['snow_depth'].notna().sum())}")
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Download GHCN-Hourly for Anchorage airports")
