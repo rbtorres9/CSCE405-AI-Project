@@ -8,10 +8,10 @@ env/
 .ipynb_checkpoints/
 
 # ---------- Downloaded data (re-creatable by the ingest scripts) ----------
-data/raw/ghcnd/
-data/raw/ghcnh/
-data/raw/openmeteo/
-data/processed/
+#data/raw/ghcnd/
+#data/raw/ghcnh/
+#data/raw/openmeteo/
+
 
 
 *.psv
