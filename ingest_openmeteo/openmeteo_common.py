@@ -10,6 +10,7 @@ weather-code flags, the summary and saving all live here so the three outputs
 have identical columns. Columns keep the API's variable names and units.
 """
 import argparse
+import sys
 import time
 import json
 from datetime import date
@@ -17,6 +18,10 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # project root, for ingest_update
+import ingest_update as upd
+
 
 HOURLY_VARS = [
     "temperature_2m", "dew_point_2m", "relative_humidity_2m",
@@ -169,8 +174,10 @@ def select_areas(keys: list[str] | None, private: bool = False) -> dict:
 
 
 
-def save(h: pd.DataFrame, out_path: Path, label: str, units: dict, elevation) -> None:
+def save(h: pd.DataFrame, out_path: Path, label: str, units: dict, elevation, merge: bool = False) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    if merge:
+        value_cols = [v for v in HOURLY_VARS if v != "weather_code"]
+        h = upd.merge_saved(out_path, h, "time", value_cols, "h")
     h.to_csv(out_path, index=False)
     summarize(h, label, units, elevation)
-    print(f"Saved -> {out_path}")

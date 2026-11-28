@@ -16,20 +16,21 @@ OUT_DIR = om.RAW_DIR / "historical_forecast"
 
 def main() -> None:
     p = om.parser("Download Open-Meteo historical forecasts for Anchorage")
-    p.add_argument("--start-year", type=int, default=2000)
+    om.upd.add_args(p)
     args = p.parse_args()
 
     end_date = date.today() - timedelta(days=1)
     for point, loc in om.select_areas(args.areas, args.private).items():
         label = f"historical_forecast/{point}"
         print(f"Fetching {label} ({loc['name']})...")
+        out_path = OUT_DIR / f"historical_forecast_{point}_hourly.csv"
+        start_year, merge = om.upd.plan(args, out_path, "time")
         try:
-            raw, units, elevation = om.fetch_years(URL, label, loc["lat"], loc["lon"], args.start_year, end_date)
+            raw, units, elevation = om.fetch_years(URL, label, loc["lat"], loc["lon"], start_year, end_date)
         except ValueError as e:   # every year failed for this area
             print(f"  skipping area: {e}")
             continue
-        out_path = OUT_DIR / f"historical_forecast_{point}_hourly.csv"
-        om.save(om.clean(raw, units), out_path, label, units, elevation)
+        om.save(om.clean(raw, units), out_path, label, units, elevation, merge)
 
 
 if __name__ == "__main__":

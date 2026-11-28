@@ -12,6 +12,9 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+import ingest_update as upd
+
+
 BASE_URL = "https://www.ncei.noaa.gov/access/services/data/v1"
 
 STATIONS = {
@@ -27,6 +30,7 @@ DATATYPES = [
     "SNOW",   # new snowfall, mm
     "PRCP",   # precipitation (liquid equivalent), mm
     "WESF",   # water equivalent of new snowfall, mm (CoCoRaHS reports it)
+    "WESD",   # water equivalent of snow on the ground, mm (Forecast Office, ~37% of days)
     "TMAX",   # max temperature, °C
     "TMIN",   # min temperature, °C
 ]
@@ -109,7 +113,7 @@ def summarize(df: pd.DataFrame, name: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download GHCN-Daily for Anchorage stations")
-    parser.add_argument("--start-year", type=int, default=2000)
+    upd.add_args(parser)
     parser.add_argument("--end-year", type=int, default=date.today().year)
     args = parser.parse_args()
 
@@ -117,13 +121,15 @@ def main() -> None:
 
     for station_id, name in STATIONS.items():
         print(f"Fetching {name} ({station_id})...")
-        raw = fetch_station(station_id, args.start_year, args.end_year)
+        out_path = RAW_DIR / f"{station_id}_{name}.csv"
+        start_year, merge = upd.plan(args, out_path, "DATE")
+        raw = fetch_station(station_id, start_year, args.end_year)
         df = clean(raw)
         df.insert(1, "station", station_id)
-        out_path = RAW_DIR / f"{station_id}_{name}.csv"
+        if merge:
+            df = upd.merge_saved(out_path, df, "DATE", DATATYPES, "D")
         df.to_csv(out_path, index=False)
         summarize(df, name)
-        print(f"Saved -> {out_path}")
 
 
 if __name__ == "__main__":

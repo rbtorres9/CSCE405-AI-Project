@@ -4,13 +4,19 @@ Module 5 — Align & merge every source onto one daily timeline (Anchorage local
 Reads the raw CSVs from Modules 1, 1b and 2 and writes data/processed/daily_<area>.csv,
 one row per local calendar day. Prints coverage and per-winter snowfall totals per source.
 
-  python merge_daily.py                 # Open-Meteo point: airport (use this for training)
-  python merge_daily.py --area yard     # Open-Meteo point: your yard (use this for prediction)
+Raw files keep each source's own field names (GHCN: SNWD, SNOW, ...; GHCNh: temperature, ...;
+Open-Meteo: temperature_2m, snowfall in cm, ...). They are renamed here to the unit-suffixed
+names the output has always used (snwd_mm, temp_c, ...), so build_features.py reads it unchanged.
+
+  python merge_daily.py                   # Open-Meteo point: airport (use this for training)
+  python merge_daily.py --area uaa_ecb    # another saved area (use this for prediction)
 """
 import argparse
 from pathlib import Path
 
 import pandas as pd
+
+from hourly_clean_depth import clean_snow_depth
 
 RAW = Path("data/raw")
 OUT_DIR = Path("data/processed")
@@ -24,6 +30,18 @@ DAILY_FILES = {
 }
 CC_SHIFT_DAYS = -1   # CoCoRaHS reads at 07:00, so its 24-h totals belong mostly to the day before
 
+# Units: GHCN metric = mm and °C
+GHCND_NAMES = {"SNWD": "snwd_mm", "SNOW": "snow_mm", "PRCP": "prcp_mm", "WESF": "snow_swe_mm", "WESD": "snwd_swe_mm",
+               "TMAX": "tmax_c", "TMIN": "tmin_c"}
+GHCNH_NAMES = {"temperature": "temp_c", "precipitation": "prcp_mm"}          # °C, mm
+OM_NAMES = {"temperature_2m": "temp_c", "precipitation": "prcp_mm", "rain": "rain_mm"}  # °C, mm, mm
+OM_SNOWFALL_CM_TO_MM = 10.0   # Open-Meteo returns snowfall in cm (see the ingest summary "API units")
+
+OM_FILES = {   # Open-Meteo source -> (subfolder/file prefix, output column prefix)
+    "archive": ("archive", "om_arch"),
+    "historical_forecast": ("historical_forecast", "om_fc"),
+}
+
 
 def one(folder: Path, pattern: str) -> Path:
     hits = sorted(folder.glob(pattern))
@@ -33,14 +51,15 @@ def one(folder: Path, pattern: str) -> Path:
 
 
 def load_daily(key: str) -> pd.DataFrame:
-    return pd.read_csv(one(RAW / "ghcnd", DAILY_FILES[key]), parse_dates=["date"]).set_index("date")
+    df = pd.read_csv(one(RAW / "ghcnd", DAILY_FILES[key]), parse_dates=["DATE"]).set_index("DATE")
+    return df.rename(columns=GHCND_NAMES)
 
 
-def load_hourly(path: Path) -> pd.DataFrame:
+def load_hourly(path: Path, time_col: str) -> pd.DataFrame:
     """Hourly CSV -> local-time index. Hours are labeled hour-ending, so step back 1 h:
     the hour ending at local midnight then counts toward the day it happened in."""
     h = pd.read_csv(path, low_memory=False)
-    ts = pd.to_datetime(h["ts_utc"], utc=True).dt.tz_convert(LOCAL_TZ).dt.tz_localize(None)
+    ts = pd.to_datetime(h[time_col], utc=True).dt.tz_convert(LOCAL_TZ).dt.tz_localize(None)
     h.index = ts - pd.Timedelta(hours=1)
     return h
 
@@ -58,6 +77,10 @@ def station_block() -> pd.DataFrame:
         out[f"obs_{col}"] = fo[col].combine_first(ap[col])
     out["obs_filled"] = fo["snwd_mm"].isna() & ap["snwd_mm"].notna()
 
+    # snowpack water equivalent, Forecast Office only (airport doesn't report it) 
+    if "snwd_swe_mm" in fo:
+        out["obs_snwd_swe_mm"] = fo["snwd_swe_mm"]
+
     # CoCoRaHS: depth is an instant reading (no shift); 24-h totals move back one day.
     out["cc_snwd_mm"] = cc["snwd_mm"]
     for col in ("snow_mm", "prcp_mm", "snow_swe_mm"):
@@ -66,8 +89,13 @@ def station_block() -> pd.DataFrame:
     return out
 
 
-def airport_hourly_block() -> pd.DataFrame:
-    h = load_hourly(one(RAW / "ghcnh", "USW00026451_*_hourly.csv"))
+def airport_hourly_block(ap_daily_snwd: pd.Series) -> pd.DataFrame:
+    h = load_hourly(one(RAW / "ghcnh", "USW00026451_*_hourly.csv"), "ts_utc").rename(columns=GHCNH_NAMES)
+    h = clean_snow_depth(h, ap_daily_snwd)
+    clean_cols = ["ts_utc", "ts_local", "snow_depth", "snow_depth_clean", "depth_flag"]
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    h[clean_cols].to_csv(OUT_DIR / "ghcnh_airport_depth_clean.csv", index=False)
+    print("Depth flags (GHCNh airport):", h["depth_flag"].value_counts().to_dict())
     d = h.resample("D")
     return pd.DataFrame({
         "ap_temp_mean_c": d["temp_c"].mean(),
@@ -78,15 +106,21 @@ def airport_hourly_block() -> pd.DataFrame:
         "ap_snow_intensity_max": d["snow_intensity"].max(),
         "ap_freezing_hours": as_bool(h["freezing_precip"]).resample("D").sum(),
         "ap_hours_reported": d["temp_c"].count(),
+        "ap_snwd_mm": d["snow_depth_clean"].last(),
+        "ap_snwd_readings": d["snow_depth_clean"].count(),
+        "ap_snwd_removed": (h["depth_flag"].notna() & (h["depth_flag"] != "ok")).resample("D").sum(),
     })
 
 
-def openmeteo_block(source: str, area: str, prefix: str) -> pd.DataFrame | None:
-    path = RAW / "openmeteo" / f"{source}_{area}_hourly.csv"
+
+def openmeteo_block(source: str, area: str) -> pd.DataFrame | None:
+    folder, prefix = OM_FILES[source]
+    path = RAW / "openmeteo" / folder / f"{folder}_{area}_hourly.csv"
     if not path.exists():
-        print(f"Skipping {path.name} (not found)")
+        print(f"Skipping {path} (not found)")
         return None
-    h = load_hourly(path)
+    h = load_hourly(path, "time").rename(columns=OM_NAMES)
+    h["snowfall_mm"] = h["snowfall"] * OM_SNOWFALL_CM_TO_MM
     d = h.resample("D")
     # Open-Meteo snow depth is left out on purpose: the archive's bias swings 0 to 43 cm
     # between winters, and the forecast's depth is unreliable (near zero all of winter 2025-26).
@@ -125,17 +159,17 @@ def main() -> None:
     p.add_argument("--area", default="airport", help="Open-Meteo area key (default: airport)")
     args = p.parse_args()
 
-    blocks = [station_block(), airport_hourly_block()]
-    for source, prefix in (("archive", "om_arch"), ("forecast", "om_fc")):
-        block = openmeteo_block(source, args.area, prefix)
+    blocks = [station_block(), airport_hourly_block(load_daily("ap")["snwd_mm"])]
+    for source in OM_FILES:
+        block = openmeteo_block(source, args.area)
         if block is not None:
             blocks.append(block)
 
-    df = pd.concat(blocks, axis=1).sort_index()
+    df = pd.concat(blocks, axis=1, sort=True).sort_index()
     df = df.loc[START:]
     df = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq="D"))
     df.index.name = "date"
-    df["obs_filled"] = df["obs_filled"].fillna(False).astype(bool)
+    df["obs_filled"] = df["obs_filled"].astype("boolean").fillna(False).astype(bool)
     df.insert(0, "winter", df.index.year - (df.index.month < 7))   # Jan 2025 -> winter 2024
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)

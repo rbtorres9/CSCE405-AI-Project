@@ -14,6 +14,9 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+import ingest_update as upd
+
+
 BASE = "https://www.ncei.noaa.gov/oa/global-historical-climatology-network/hourly/access/by-year"
 
 STATIONS = {
@@ -158,18 +161,21 @@ def summarize(h: pd.DataFrame, name: str) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Download GHCN-Hourly for Anchorage airports")
-    p.add_argument("--start-year", type=int, default=2000)
+    upd.add_args(p)
     p.add_argument("--end-year", type=int, default=date.today().year)
     args = p.parse_args()
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     for station, name in STATIONS.items():
         print(f"Fetching {name} ({station})...")
-        raw = fetch_station(station, args.start_year, args.end_year)
+        out_path = RAW_DIR / f"{station}_{name}_hourly.csv"
+        start_year, merge = upd.plan(args, out_path, "ts_utc")
+        raw = fetch_station(station, start_year, args.end_year)
         qc_report(raw, name)
         hourly = to_hourly(tidy(raw))
         hourly.insert(1, "station", station)
-        out_path = RAW_DIR / f"{station}_{name}_hourly.csv"
+        if merge:
+            hourly = upd.merge_saved(out_path, hourly, "ts_utc", FIELDS, "h")
         hourly.to_csv(out_path, index=False)
         summarize(hourly, name)
         print(f"Saved -> {out_path}")
