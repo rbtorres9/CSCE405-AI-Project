@@ -1,9 +1,12 @@
-# Snow Depth Prediction — Data Pipeline
+# Snow Depth Prediction — Anchorage
 
-Data pipeline for a snow-depth prediction app targeting **Anchorage, Alaska**.
+Model project predicting daily snow-depth gain for **Anchorage, Alaska** (down to a single yard),
+to drive shovel and road-hazard advisories. Model only, no end-user app.
 
-The planned model is a **Kalman filter** fed by a **learned snowfall-correction model**.
-This document covers the **data pipeline** (Modules 1–6: ingestion, merging and feature building) plus helper tools.
+The planned model is a **Kalman filter** on snow depth, fed by a **learned snowfall-correction model**
+that turns Open-Meteo weather into expected depth gain. This document covers the data pipeline
+(ingest → merge → features), the shared scoring, the baselines and the correction model.
+Session-by-session change history is in `changelogs/`.
 
 ---
 
@@ -19,6 +22,7 @@ This document covers the **data pipeline** (Modules 1–6: ingestion, merging an
 8. [Data findings & decisions](#data-findings--decisions)
 9. [Troubleshooting](#troubleshooting)
 10. [Roadmap](#roadmap)
+11. [Data sources](#data-sources)
 
 ---
 
@@ -35,8 +39,9 @@ pip install -r requirements.txt
 | Package | Used by | Purpose |
 |---|---|---|
 | `requests` | all ingest scripts | HTTP downloads |
-| `pandas` | every module | tables, time series, CSV I/O |
-| `matplotlib` | `plots.py` | charts |
+| `pandas` (≥ 2.2) | every module | tables, time series, CSV I/O (`evaluate.py` needs 2.2+) |
+| `scikit-learn` | `correction_model.py` | classifiers and regressors |
+| `matplotlib` | — | kept for charts; no plotting script at the moment |
 
 No API keys needed. All sources are free/public (Open-Meteo free tier is non-commercial).
 
@@ -46,75 +51,112 @@ No API keys needed. All sources are free/public (Open-Meteo free tier is non-com
 
 ```
 base_dir/
-├── requirements.txt
 ├── README.md
-├── .gitignore                   # see "Version control"
-├── ingest_ghcnd.py              # Module 1  – GHCN-Daily stations (incl. CoCoRaHS AK-AB-52)
-├── ingest_ghcnh.py              # Module 1b – GHCN-Hourly airport obs
-├── ingest_openmeteo/            # Module 2  – Open-Meteo (run as python ingest_openmeteo/<script>.py)
-│   ├── ingest_om.py             #   runs all three scripts below in one go
-│   ├── ingest_om_archive.py     #   2a – Historical Weather API (training inputs)
-│   ├── ingest_om_hist_forecast.py #  2b – Historical Forecast API (comparison only)
-│   ├── ingest_om_forecast.py    #   2c – Forecast API (live, for prediction time)
-│   └── openmeteo_common.py      #   shared requests, cleaning, area selection (reads config/), saving
-├── merge_daily.py               # Module 5  – all sources on one daily timeline
-├── build_features.py            # Module 6  – modeling table (features, target, splits)
-├── manual_location_input.py     # helper   – named coordinates
-├── plots.py                     # helper   – quick-look charts
-├── tests/                       # one-off check scripts (run from base_dir/, e.g. python tests/c.py)
-│   ├── a.py                     #   GHCN-Hourly availability probe
-│   ├── b.py                     #   Forecast Office vs airport daily snow depth
-│   ├── c.py                     #   CoCoRaHS vs Forecast Office, incl. one-day shift test
-│   └── d.py                     #   Open-Meteo snow-depth bias per winter
+├── requirements.txt
+├── .gitignore                     # see "Version control"
+├── changelogs/                    # CHANGELOG_<date>.md per work session
+│
+├── ingest_update.py               # shared update mode (--start-year / --full) for the ingest scripts
+├── ingest_ghcnd.py                # Module 1  – GHCN-Daily stations (incl. CoCoRaHS AK-AB-52)
+├── ingest_ghcnh.py                # Module 1b – GHCN-Hourly airport obs
+├── ingest_openmeteo/              # Module 2  – Open-Meteo (run as python ingest_openmeteo/<script>.py)
+│   ├── ingest_om.py               #   runs the three scripts below in one go
+│   ├── ingest_om_archive.py       #   2a – Historical Weather API
+│   ├── ingest_om_hist_forecast.py #   2b – Historical Forecast API (current model input)
+│   ├── ingest_om_forecast.py      #   2c – Forecast API (live, for prediction time)
+│   └── openmeteo_common.py        #   shared requests, cleaning, area selection (reads config/), saving
+│
+├── hourly_clean_depth.py          # GHCNh hourly snow-depth cleaning (used by merge_daily.py)
+├── merge_daily.py                 # Module 5  – all sources onto daily timelines
+├── build_features.py              # Module 6  – modeling table (target, features, events, splits)
+├── evaluate.py                    # Module 7  – shared scoring for every model
+├── baselines.py                   # Module 7  – baselines every model must beat
+├── correction_model.py            # Module 8  – two-part snowfall correction model
+│
+├── manual_location_input.py       # helper – named coordinates
+├── analyze_raw.py                 # helper – read-only raw data checks
+│
 ├── config/
-│   ├── default_locations.json   # station points (airport, Forecast Office, CoCoRaHS); edit by hand
-│   ├── locations.json           # your shareable areas; written by manual_location_input.py
-│   └── locations_private.json   # your private areas (e.g. home); gitignored
+│   ├── default_locations.json     # station points (airport, Forecast Office, CoCoRaHS); edit by hand
+│   ├── locations.json             # shareable areas; written by manual_location_input.py
+│   └── locations_private.json     # private areas (e.g. home); gitignored
+│
 └── data/
+    ├── DATA_SOURCES.md            # fetched fields vs what each source offers
+    ├── source_docs/               # GHCN-Daily, GHCNh and Open-Meteo reference PDFs
     ├── raw/
-    │   ├── ghcnd/               # daily station CSVs
-    │   ├── ghcnh/               # hourly station CSVs
-    │   └── openmeteo/           # archive_<area>_hourly.csv
+    │   ├── ghcnd/                 # <station_id>_<name>.csv
+    │   ├── ghcnh/                 # <station_id>_<name>_hourly.csv
+    │   └── openmeteo/
+    │       ├── archive/               # archive_<area>_hourly.csv
     │       ├── historical_forecast/   # historical_forecast_<area>_hourly.csv
     │       └── live_forecast/         # live_forecast_<area>_hourly.csv
-    ├── processed/               # daily_<area>.csv and features_<area>.csv
-    ├── manually_obtained/       # hand-downloaded reference files (CoCoRaHS exports, NCEI files)
-    └── plots/                   # PNGs from plots.py --save
+    └── processed/
+        ├── daily_stations.csv                 # merge_daily.py
+        ├── ghcnh_airport_depth_clean.csv      # merge_daily.py (hourly depth with flags)
+        ├── om/<area>/daily_om_archive_<area>.csv
+        ├── om/<area>/daily_om_forecast_<area>.csv
+        ├── features.csv                       # build_features.py (features_<area>.csv for other areas)
+        ├── predictions/correction_<family>.csv
+        └── reports/
+            ├── station_vs_om_comparison/      # merge_daily.py
+            ├── baselines/                     # baselines.py
+            └── correction/                    # correction_model.py
 ```
 
 `base_dir/` is the project's root folder (the one holding this README). All paths are relative:
 **run every script from `base_dir/`**, including the Open-Meteo scripts in their subfolder
-(`python ingest_openmeteo/ingest_om.py`)
+(`python ingest_openmeteo/ingest_om.py`).
 
 ---
 
 ## Quick start
 
+The raw and processed CSVs are committed, so after cloning you can start at step 3.
+Steps 1–2 only refresh the data.
+
 ```bash
 # 1. Add your own areas (optional; the station points in config/default_locations.json are always used)
-python manual_location_input.py        # prompts for name, coordinates and "Private area?"
+python manual_location_input.py
 
-# 2. Download data
-python ingest_ghcnd.py                 # daily stations, 2000 → now
-python ingest_ghcnh.py                 # hourly airport obs, 2015 → now
-python ingest_openmeteo/ingest_om.py   # Open-Meteo archive + historical + live forecast, shareable areas
-python ingest_openmeteo/ingest_om.py --private   # same, for private areas only
+# 2. Update the data (update mode: only fetches the recent month and merges)
+python ingest_ghcnd.py
+python ingest_ghcnh.py
+python ingest_openmeteo/ingest_om.py              # shareable areas
+python ingest_openmeteo/ingest_om.py --private    # private areas only
+python analyze_raw.py                             # optional sanity checks
 
-# 3. Merge onto one daily timeline
-python merge_daily.py                  # writes data/processed/daily_airport.csv
+# 3. Daily timelines
+python merge_daily.py
 
-# 4. Build the modeling table
-python build_features.py               # writes data/processed/features_airport.csv
+# 4. Modeling table
+python build_features.py
 
-# 5. Look at it
-python plots.py coverage
-python plots.py season --season 2024
-python plots.py compare
+# 5. Models
+python baselines.py
+python correction_model.py
 ```
 
 ---
 
 ## Modules
+
+### Update mode — `ingest_update.py`
+
+Shared by `ingest_ghcnd.py`, `ingest_ghcnh.py`, `ingest_om_archive.py` and `ingest_om_hist_forecast.py`.
+The live forecast (`ingest_om_forecast.py`) is a rolling window and always overwrites its file.
+
+| Command | Saved file exists | No saved file |
+|---|---|---|
+| no flags | **Update**: fetch from the year of (last date − 30 days), merge | Full fetch from 2000 |
+| `--start-year YYYY` | Update from YYYY, older rows kept | Full fetch from YYYY |
+| `--full` | Fetch from `--start-year` (default 2000) and **replace** the file | Same |
+
+- On the same timestamp, fetched rows win; empty fetched rows never overwrite saved values; saved rows are never dropped.
+- The 30-day overlap (`OVERLAP_DAYS`) picks up late reports and quality-check revisions.
+- If a fetch fails, nothing is written and the saved file is unchanged.
+
+---
 
 ### Module 1 — `ingest_ghcnd.py` (GHCN-Daily)
 
@@ -122,18 +164,19 @@ Daily station observations from the NCEI Access Data Service.
 
 | Station | ID | Role |
 |---|---|---|
-| Anchorage Forecast Office | `USC00500275` | **Primary** snow-depth ground truth |
+| Anchorage Forecast Office | `USC00500275` | **Primary** ground truth |
 | Ted Stevens Intl Airport | `USW00026451` | Gap-filler for the primary |
 | Anchorage 4.7 SSW (CoCoRaHS AK-AB-52) | `US1AKAB0052` | Independent held-out test site, 30 Sep 2015 → now; no temperature |
 
-- Elements: `SNWD` (snow depth), `SNOW` (new snowfall), `PRCP`, `WESF` (water equivalent of new snowfall), `TMAX`, `TMIN`, metric units.
+- Elements (saved under their GHCN names, metric units): `SNWD` snow depth, `SNOW` new snowfall,
+  `PRCP` precipitation, `WESF` water equivalent of new snowfall, `WESD` water equivalent of snow on
+  the ground, `TMAX`, `TMIN`.
 - Values with a non-blank NOAA quality flag are set to NaN.
 - Every calendar day gets a row; missing days are explicit NaN.
-- Downloads year by year to avoid timeouts. Years before a station existed return 0 rows and are skipped.
-- `--start-year` applies to **every** station and overwrites the saved files, so a short test run shortens all three.
+- Downloads year by year to avoid timeouts.
 
 ```bash
-python ingest_ghcnd.py [--start-year 2000] [--end-year 2026]
+python ingest_ghcnd.py [--start-year 2000] [--end-year 2026] [--full]
 ```
 
 **Output:** `data/raw/ghcnd/<station_id>_<name>.csv`
@@ -142,54 +185,47 @@ python ingest_ghcnd.py [--start-year 2000] [--end-year 2026]
 
 ### Module 1b — `ingest_ghcnh.py` (GHCN-Hourly)
 
-Hourly airport observations (the successor to NOAA's ISD dataset). Used for **storm timing**,
-**hourly temperature**, and the **freezing-precipitation flag**.
+Hourly airport observations (successor to NOAA's ISD). Used for **storm timing**, **hourly temperature**,
+the **freezing-precipitation flag** and **hourly snow depth**.
 
 | Station | ID | Role |
 |---|---|---|
 | Ted Stevens Intl Airport | `USW00026451` | Only hourly source |
 
-
-Processing:
-
-- **Quality control:** keeps legacy ISD pass/accepted codes
-  `"", 0, 1, 4, 5, 9, A, I, P`; masks everything else (e.g. `2/6` suspect, `7` erroneous, `o/f` GHCNh failures).
-  `'5.0'` and `'5'` are normalized to the same code.
+- **Quality control:** keeps legacy ISD pass/accepted codes `"", 0, 1, 4, 5, 9, A, I, P`; masks everything else.
+  `'5.0'` and `'5'` are normalized to the same code. Prints the codes it finds before masking.
 - **Duplicate reports** at the same timestamp are merged (first non-null value; worst weather wins).
-- **Weather flags** from present-weather codes (format `METAR:WMO`, e.g. `-SN:03`):
-  - `snow_intensity`: 0 none · 1 light (`-SN`) · 2 moderate (`SN`) · 3 heavy (`+SN`).
-    Blowing/drifting snow (`BLSN`, `DRSN`) is **excluded**.
-  - `freezing_precip`: `FZRA`, `FZDZ`, `PL` (freezing fog `FZFG` excluded).
-- **Hourly collapse:** airport routine reports come at ~:53, with specials in between that carry
-  *accumulated* precip since the last routine report. Each window (prev :53, this :53] is labeled
-  with the next top of the hour; **max** precip in the window = hourly total (avoids double counting).
-  Labels are therefore *hour-ending*.
+- **Weather flags** from present-weather codes (`METAR:WMO`, e.g. `-SN:03`):
+  - `snow_intensity`: 0 none · 1 light (`-SN`) · 2 moderate (`SN`) · 3 heavy (`+SN`). Blowing/drifting snow excluded.
+  - `freezing_precip`: `FZRA`, `FZDZ`, `PL`.
+- **Hourly collapse:** routine reports come at ~:53 with specials in between carrying *accumulated* precip.
+  Each window (prev :53, this :53] is labeled with the next top of the hour; **max** precip in the window
+  = hourly total. Labels are *hour-ending*.
 
 ```bash
-python ingest_ghcnh.py [--start-year 2015] [--end-year 2026]
+python ingest_ghcnh.py [--start-year 2000] [--end-year 2026] [--full]
 ```
 
-**Output:** `data/raw/ghcnh/<station_id>_<name>_hourly.csv`
+**Output:** `data/raw/ghcnh/USW00026451_ted_stevens_airport_hourly.csv`
 
 ---
 
 ### Module 2 — `ingest_openmeteo/` (Open-Meteo)
 
-Hourly model data, one script per Open-Meteo API. All three share `openmeteo_common.py`, so their
-output files have identical columns.
+Hourly model data, one script per API. All three share `openmeteo_common.py`, so their outputs have
+identical columns (the API's own variable names and units).
 
 | Script | API | Default period | Output |
 |---|---|---|---|
-| `ingest_om_archive.py` (2a) | Historical Weather — `archive-api.open-meteo.com/v1/archive` | 2015 → 6 days ago | `data/raw/openmeteo/archive_<area>_hourly.csv` |
-| `ingest_om_hist_forecast.py` (2b) | Historical Forecast — `historical-forecast-api.open-meteo.com/v1/forecast` | 2022 → yesterday | `data/raw/openmeteo/historical_forecast/historical_forecast_<area>_hourly.csv` |
+| `ingest_om_archive.py` (2a) | Historical Weather — `archive-api.open-meteo.com/v1/archive` | 2000 → 6 days ago | `data/raw/openmeteo/archive/archive_<area>_hourly.csv` |
+| `ingest_om_hist_forecast.py` (2b) | Historical Forecast — `historical-forecast-api.open-meteo.com/v1/forecast` | 2000 → yesterday (data only exists from 2016, full from 2017) | `data/raw/openmeteo/historical_forecast/historical_forecast_<area>_hourly.csv` |
 | `ingest_om_forecast.py` (2c) | Forecast (live) — `api.open-meteo.com/v1/forecast` | 1 day back + 7 days ahead | `data/raw/openmeteo/live_forecast/live_forecast_<area>_hourly.csv` |
 | `ingest_om.py` | runs 2a → 2b → 2c | — | — |
 
-- **Archive (2a)** is the model input for training.
-- **Historical forecast (2b)** stitches the first hours of successive model runs. At the airport point it is
-  **identical to the archive from winter 2022 on**, so it carries no extra information; it is kept for comparison.
-- **Live forecast (2c)** is what the app reads at prediction time. One request per area; each run
-  overwrites the file. It adds a `fetched_utc` column (when the forecast was pulled).
+- **Historical forecast (2b)** is the current model input (`build_features.py`, `OM = "om_fc"`). At the station
+  points it is identical to the archive every day from 2017, so the two are interchangeable there.
+- **Live forecast (2c)** is what the model reads at prediction time. Each run overwrites the file and adds
+  `fetched_utc` (when the forecast was pulled).
 
 **Which areas are fetched**
 
@@ -199,108 +235,186 @@ output files have identical columns.
 | `--private` | `config/locations_private.json` only |
 | `--areas a b` | only those names, from the set above; a private name is rejected without `--private`, and a shareable one with it |
 
-Default station points (`default_locations.json`): `airport`, `forecast_office`, `anchorage_4_7_ssw`.
-A name in `locations.json` or `locations_private.json` that matches a default is ignored.
-`openmeteo_common.py` reads these three files itself (it doesn't import `manual_location_input.py`), so
-if a location file is ever renamed, update its path in both `openmeteo_common.py` and `manual_location_input.py`.
+Default station points: `airport`, `forecast_office`, `anchorage_4_7_ssw`. A name in `locations.json` or
+`locations_private.json` that matches a default is ignored. `openmeteo_common.py` reads these files itself,
+so if a location file is renamed, update its path in both `openmeteo_common.py` and `manual_location_input.py`.
 
 **Processing (all three scripts)**
 
-- Units read from the API response and converted to mm / °C / % (snowfall arrives in cm, snow depth in m).
-- WMO weather codes mapped to the same `snow_intensity` scale as GHCNh
-  (71/77/85 → 1, 73 → 2, 75/86 → 3); freezing codes 56/57/66/67.
+- Variables: `temperature_2m`, `dew_point_2m`, `relative_humidity_2m`, `precipitation`, `rain`, `snowfall` (cm),
+  `snow_depth` (m), `weather_code`, `cloud_cover`. Units are converted later, in `merge_daily.py`.
+- WMO weather codes mapped to the GHCNh `snow_intensity` scale (71/77/85 → 1, 73 → 2, 75/86 → 3);
+  freezing codes 56/57/66/67.
 - Archive and historical forecast are requested one calendar year at a time, with a 10 s pause between years.
 - **Rate limiting:** on HTTP 429 waits 65 s × attempt, 3 attempts in total.
-- **Failures are skipped, not fatal:** a year that still fails (HTTP error, timeout, no connection) is
-  skipped with `skipped: …`; an area with no data at all is skipped with `skipping area: …`, and the
-  run continues with the next area.
-- **Snow depth (`snwd_mm`) is saved but not used downstream.** See "Data findings & decisions".
+- **Failures are skipped, not fatal:** a failed year prints `skipped: …`; an area with no data prints
+  `skipping area: …`; the run continues.
+- **Snow depth is saved but not used downstream** (see "Data findings & decisions").
 
 ```bash
 python ingest_openmeteo/ingest_om.py                          # all three scripts, shareable areas
 python ingest_openmeteo/ingest_om.py --private                # all three scripts, private areas
-python ingest_openmeteo/ingest_om_archive.py                  # one script, shareable areas
 python ingest_openmeteo/ingest_om_archive.py --areas airport --start-year 2016
-python ingest_openmeteo/ingest_om_hist_forecast.py --start-year 2023
+python ingest_openmeteo/ingest_om_archive.py --full           # full re-fetch
 python ingest_openmeteo/ingest_om_forecast.py --forecast-days 3 --past-days 2   # 1–16 / 0–92
 python ingest_openmeteo/ingest_om_forecast.py --private --areas my_yard
-python ingest_openmeteo/ingest_om_archive.py --help
 ```
 
-`ingest_om.py` accepts only `--private`. It runs each script in its own process, so one failing doesn't
-stop the others, then prints a summary (status and minutes per script) and exits with code 1 if any failed.
-A script still reports `ok` when it skipped years or areas, so check its output for `skipped` lines.
-A full archive download takes about 2–3 minutes per area.
+`ingest_om.py` accepts only `--private` and runs updates by default; for a full re-fetch, run each script
+with `--full`. It runs each script in its own process, prints a summary (status and minutes per script),
+and exits with code 1 if any failed. A script still reports `ok` when it skipped years or areas, so check
+its output for `skipped` lines.
 
 ---
 
-### Module 5 — `merge_daily.py` (align & merge) - ANALYSIS IN PROGRESS
+### Hourly depth cleaning — `hourly_clean_depth.py`
 
-Puts every source on one timeline: **one row per Anchorage local calendar day**, from 2015-01-01.
+`clean_snow_depth(h, daily_snwd)` adds `snow_depth_clean` and `depth_flag` to the GHCNh airport table,
+keeping the original `snow_depth`. Called by `merge_daily.py`. Rules, in order:
 
-- **Ground truth (`obs_*`):** Forecast Office values, gaps filled from the airport. `obs_filled` marks filled days.
-- **CoCoRaHS (`cc_*`):** kept separate as the held-out test site. Its 24-hour totals (snowfall,
-  precipitation, snowfall water content) are **moved back one day**, because readings are taken at
-  07:00 and mostly describe the day before. Snow depth is an instant reading and is not shifted.
-- **Airport hourly (`ap_*`):** daily temperature, precipitation, hours of snow, strongest snow
-  intensity, hours of freezing precipitation, and number of hours reported.
-- **Open-Meteo (`om_arch_*`, `om_fc_*`):** daily snowfall, precipitation, rain, temperature and
-  hours of snow at the chosen area. **Snow depth is deliberately excluded.**
-- **Hour-ending fix:** hourly timestamps are stepped back one hour before grouping by day, so the
-  hour ending at local midnight counts toward the day it happened in.
-- `winter` labels each day by the year its winter started (Jan 2025 → winter 2024).
-- Prints coverage per column, and snowfall and mean temperature per winter from each source.
+| Flag | Rule | Setting |
+|---|---|---|
+| `early` | Before 2013: whole winters off by a steady factor | `FIRST_RELIABLE_YEAR = 2013` |
+| `impossible` | < 0 or > 2,000 mm | `MAX_DEPTH_MM = 2000` |
+| `spike` | One reading jumps > 75 mm from both neighbours, the neighbours agree, both within 12 h | `SPIKE_MM = 75`, `MAX_GAP_H = 12` |
+| `off_daily` | Day median > 150 mm from the daily airport depth on that day **and** the next | `DISAGREE_MM = 150` |
+| `bad_month` | ≥ 50% of a month's checked days are `off_daily` | `BAD_MONTH_SHARE = 0.5` |
+
+Hours without a reading stay blank and are never carried forward. From 2013 on, 99.8% of readings are
+kept, and end-of-day depth vs daily depth has a 6.7 mm average error (r = 0.998).
+
+---
+
+### Module 5 — `merge_daily.py` (daily timelines)
+
+Puts every source on **Anchorage local calendar days** from 2015-01-01, in one file per source group.
+All files share the `date` index, so they join on it.
+
+| File | Contents |
+|---|---|
+| `data/processed/daily_stations.csv` | GHCN-Daily (Forecast Office + airport fill, CoCoRaHS) + GHCNh airport daily rollups |
+| `data/processed/om/<area>/daily_om_archive_<area>.csv` | Open-Meteo archive, one folder per area |
+| `data/processed/om/<area>/daily_om_forecast_<area>.csv` | Open-Meteo historical forecast, one folder per area |
+| `data/processed/ghcnh_airport_depth_clean.csv` | Hourly airport depth with cleaning flags |
+| `data/processed/reports/station_vs_om_comparison/` | `report_<area>.txt`, `snowfall_per_winter_<area>.csv`, `temp_per_winter_<area>.csv` |
+
+- **Ground truth (`obs_*`):** Forecast Office, gaps filled from the airport; `obs_filled` marks filled
+  depth days. `obs_snwd_swe_mm` is Forecast Office WESD only.
+- **CoCoRaHS (`cc_*`):** held-out test site. 24-hour totals (snowfall, precipitation, snowfall water)
+  are **moved back one day** (07:00 readings describe mostly the day before). Depth is not shifted.
+- **Airport hourly (`ap_*`):** temperature, precipitation, hours of snow, strongest snow intensity,
+  hours of freezing precipitation, hours reported, and cleaned end-of-day depth.
+- **Open-Meteo (`om_arch_*`, `om_fc_*`):** daily snowfall (cm → mm), precipitation, rain, temperature and
+  hours of snow. **Snow depth is deliberately excluded.**
+- **Hour-ending fix:** hourly timestamps step back one hour before grouping by day.
+- **Hour counts** (`*_snow_hours`, `ap_freezing_hours`) are blank, not 0, on days with no reported hours.
+- Each file is trimmed to its own first/last day with data. The first and last Open-Meteo day can hold only
+  some hours (`build_features.py` drops them).
+- `winter` (only in `daily_stations.csv`) labels each day by the year its winter started (Jan 2025 → 2024).
+- The station-vs-Open-Meteo report (coverage, snowfall and temperature per winter) is printed and saved.
 
 ```bash
-python merge_daily.py                 # Open-Meteo point: airport (use for training)
-python merge_daily.py --area uaa_ecb  # Open-Meteo point: another saved area (use for prediction)
+python merge_daily.py                    # stations + every area with raw files; report vs forecast_office
+python merge_daily.py --area uaa_ecb     # stations + one area; report vs that area
+python merge_daily.py --compare airport  # report against another area
 ```
-
-The default area is `airport`, because training compares model inputs with the station at the same place.
-
-**Output:** `data/processed/daily_<area>.csv`
 
 ---
 
-### Module 6 — `build_features.py` (modeling table) - ANALYSIS IN PROGRESS
+### Module 6 — `build_features.py` (modeling table)
 
-Turns the merged daily table into the table the models read. This is the last pipeline step.
+Turns the daily files into the table every model reads. Other scripts import `TARGET`, `FEATURES`,
+`SPLITS`, `FIRST_WINTER`, `OM` and `load_features` from here, so every model uses the same table and split.
 
-- **Rows:** winters 2016 onward, October to May.
-- **Target (`y_snow_mm`):** the station's measured daily snowfall.
-- **Features (`om_*`, `season_*`):** Open-Meteo archive only, because that is all the app has at
-  prediction time. Snowfall, precipitation, rain, rain share, temperature (mean/min/max/range),
-  hours of snow, the previous and next day's snowfall, the previous day's temperature, and the
-  position in the snow year. The list lives in `FEATURES` at the top of the script.
-- **Kalman observations:** `obs_snwd_mm` and its day-to-day change.
-- **CoCoRaHS columns (`cc_*`):** carried along for testing only, never used as features.
+- **Inputs:** `daily_stations.csv` left-joined with `om/<area>/daily_om_forecast_<area>.csv`
+  (`OM = "om_fc"`, renamed to `om_*`). First and last Open-Meteo day dropped (partial).
+- **Rows:** October–May, winters 2016 onward.
+- **Target (`y_gain_mm`):** station snow-depth change, today's `obs_snwd_mm` minus yesterday's.
+- **Features (`FEATURES`):** Open-Meteo snowfall, precipitation, rain, snow water (`om_swe_mm` = precip − rain),
+  rain share, temperature (mean/min/max/range), hours of snow, previous and next day's snowfall, previous
+  day's temperature, `snwd_start_mm` (yesterday's station depth; at prediction time it comes from the
+  Kalman state), and `season_sin` / `season_cos` (position in the calendar year).
+- **Events (`event_id`):** consecutive days with station snowfall; up to `MAX_GAP_DAYS = 1` dry day inside
+  keeps the event going. Used for per-event scoring.
+- **Kept for testing only (never features):** `obs_snwd_mm`, `obs_snow_mm`, `obs_tmax_c`, `obs_filled`,
+  `cc_snwd_mm`, `cc_snow_mm`.
 - **Split by whole winters**, so no storm is divided between sets:
 
-| Split | Winters | Days | Days with snowfall | Total snowfall |
-|---|---|---|---|---|
-| `train` | 2016–2021 | 1,459 | 283 | 1,155 cm |
-| `val` | 2022–2023 | 487 | 118 | 607 cm |
-| `test` | 2024–2025 | 486 | 72 | 349 cm |
-| `unused` | current winter | — | — | — |
+| Split | Winters | Rows | Usable | Events | Depth-gain days | Total depth gain |
+|---|---|---|---|---|---|---|
+| `train` | 2016–2021 | 1,459 | 1,367 | 117 | 141 | 874 cm |
+| `val` | 2022–2023 | 487 | 487 | 42 | 65 | 454 cm |
+| `test` | 2024–2025 | 486 | 486 | 32 | 33 | 274 cm |
+| `other` | current winter | — | — | — | — | — |
 
-- `usable` marks rows where every feature and the target are present (2,465 of 2,472).
-- Prints the split sizes, baseline errors, and each feature's correlation with the target.
+- `usable` = target and every feature present. Most unusable train rows are Oct–Dec 2016, before the
+  historical forecast starts.
 
 ```bash
-python build_features.py                # airport point (training)
-python build_features.py --area uaa_ecb # Open-Meteo inputs at another saved area
+python build_features.py                  # forecast_office point (training; matches obs_*)
+python build_features.py --area uaa_ecb   # Open-Meteo inputs at another area (prediction only)
 ```
 
-**Output:** `data/processed/features_<area>.csv`
+**Output:** `data/processed/features.csv` (default area) or `data/processed/features_<area>.csv`
 
 ---
 
+### Module 7 — `evaluate.py` + `baselines.py` (scoring and baselines)
+
+`evaluate.py` is the shared scoreboard. Only usable rows are scored, and an event only if all its days are usable.
+
+| Metric | Meaning |
+|---|---|
+| `daily_mae_mm`, `daily_bias_mm` | Daily depth change error on event days |
+| `event_mae_mm`, `event_bias_mm` | Error of each event's total depth change |
+| `alert_hits / misses / false`, `alert_pod`, `alert_far` | 5 cm alert (`ALERT_MM = 50`) on event totals |
+
+`baselines.py` scores three baselines on train, val and test:
+
+| Baseline | Prediction |
+|---|---|
+| `zero` | No change every day |
+| `om_raw` | Open-Meteo snowfall taken as depth gain |
+| `om_scaled` | k × Open-Meteo snowfall, k fit on train (least squares through 0) |
+
+```bash
+python baselines.py
+```
+
+**Output:** `data/processed/reports/baselines/metrics.csv`, `events.csv`
+
+---
+
+### Module 8 — `correction_model.py` (snowfall correction)
+
+Open-Meteo inputs → expected daily depth gain at the station. Two parts, fit on usable train rows:
+
+1. **Classifier:** does depth rise today? (`y_gain_mm > 0`) → `p_rise`
+2. **Regressor:** how much, fit on rise days only → `amount_mm` (clipped at 0)
+
+Prediction `pred_mm = p_rise × amount_mm`.
+
+| Family | Parts | Settings grid |
+|---|---|---|
+| `simple` | logistic regression + ridge (standardized inputs) | `C`, `alpha` |
+| `gbm` | HistGradientBoosting classifier + regressor | `learning_rate`, `max_depth`, `min_samples_leaf` |
+
+Settings are chosen on val (daily MAE + event MAE); train, val and test are all reported next to `om_raw`.
+
+```bash
+python correction_model.py
+```
+
+**Output:** `data/processed/reports/correction/metrics.csv`, `events.csv`, `settings.csv`, and
+`data/processed/predictions/correction_<family>.csv` (`p_rise`, `amount_mm`, `pred_mm`; input to the Kalman filter)
+
+---
 
 ## Helpers
 
 ### `manual_location_input.py` — named coordinates
 
-Adds, lists and removes **your own** areas. Areas are only added interactively:
+Adds, lists and removes **your own** areas:
 
 ```bash
 python manual_location_input.py               # add or overwrite an area
@@ -310,97 +424,63 @@ python manual_location_input.py remove my_yard
 
 The interactive run asks, in order:
 
-1. **Area name** — must already be file-safe: lowercase letters, numbers and single underscores
-   (`my_yard`, `lot_2`). Anything else (`My Yard`, `my-yard`, `my__yard`) is rejected. The name goes
-   straight into Open-Meteo file names (`archive_my_yard_hourly.csv`).
-2. **Overwrite?** — only if the name already exists in either file. Shows the saved coordinates;
-   anything but `y` saves nothing.
-3. **Coordinates** — paste `lat, lon` from Google Maps (`61.1897, -149.8247` or `61.1897 -149.8247`).
-4. **Private area? [Y/n]** — Enter or `y` saves to `config/locations_private.json`; `n` saves to
-   `config/locations.json`. Overwriting with the other answer moves the area, so a name is only ever in one file.
+1. **Area name**: lowercase letters, numbers and single underscores (`my_yard`, `lot_2`). The name goes
+   straight into file names (`archive/archive_my_yard_hourly.csv`).
+2. **Overwrite?**: only if the name already exists. Anything but `y` saves nothing.
+3. **Coordinates**: paste `lat, lon` from Google Maps (`61.1897, -149.8247` or `61.1897 -149.8247`).
+4. **Private area? [Y/n]**: Enter or `y` saves to `config/locations_private.json`; `n` to `config/locations.json`.
+   Overwriting with the other answer moves the area.
 
-- The station points in `config/default_locations.json` are **not** managed here (edit that file by
-  hand) and don't appear in `list`.
-- Private areas are fetched only by the Open-Meteo scripts' `--private` option (Module 2).
+- Station points in `config/default_locations.json` are **not** managed here (edit by hand).
+- Private areas are fetched only with the Open-Meteo scripts' `--private` option.
 
-### `plots.py` — quick-look charts - ANALYSIS/FIX IN PROGRESS
-
-| Command | Chart |
-|---|---|
-| `season --season YYYY` | Daily snow depth for one winter (Oct–May): stations vs Open-Meteo |
-| `event --start D --end D` | Hourly storm close-up: depth / precip / temperature panels, snowing hours shaded, freezing precip marked |
-| `compare` | Model vs station scatter with 1:1 line; prints bias and MAE |
-| `coverage` | Monthly heatmap of % data present per source |
-
-Common options: `--area <key>` (default `airport`), `--save` (PNG to `data/plots/`), `--dark`.
+### `analyze_raw.py` — raw data checks (read-only)
 
 ```bash
-python plots.py coverage
-python plots.py season --season 2024 --area uaa_ecb
-python plots.py event --start 2024-12-01 --end 2024-12-07
-python plots.py compare --save
+python analyze_raw.py
 ```
 
-Colors are fixed per source in every chart: Forecast Office blue · Airport orange ·
-Open-Meteo archive green · Open-Meteo forecast yellow.
-All times are shown in Anchorage local time.
-
-The charts still draw Open-Meteo snow depth. That is useful for diagnosis, but the values are
-not used by the model. The charts also don't show the CoCoRaHS station yet.
-
-### `tests/` — one-off check scripts - NEEDS REVISIT
-
-Small scripts that produced the numbers in "Data findings & decisions". Run them from `base_dir/`:
-
-```bash
-python tests/b.py     # Forecast Office vs airport
-python tests/c.py     # CoCoRaHS vs Forecast Office, and the one-day shift test
-python tests/d.py     # Open-Meteo snow-depth bias per winter
-```
+Steps: file inventory (headers only) → completeness and duplicates → per-winter coverage and snowfall →
+plausibility ranges and depth-rise-without-snow days → cross-station agreement → CoCoRaHS day alignment →
+hourly vs daily consistency (airport) → snow-to-liquid ratio (CoCoRaHS). The module docstring lists each
+step's result.
 
 ---
 
 ## Version control
 
-The repo tracks **code, docs and hand-collected data**. Anything a script can re-create, and anything personal, stays out (see `.gitignore`).
+The repo tracks **code, docs and the data CSVs**. The raw and processed CSVs are committed on purpose,
+because a full fetch from scratch takes too long. Only personal data and over-size files stay out.
 
 | Path | Tracked? | Why |
 |---|---|---|
-| `*.py`, `tests/`, `requirements.txt`, `README.md`, `.gitignore` | ✅ | Source and docs |
-| `data/manually_obtained/` | ✅ | Hand-downloaded files that no script re-creates (CoCoRaHS exports, NCEI reference CSV) |
-| `*.psv` (e.g. `data/manually_obtained/ghcn-h/GHCNh_USW00026451_por.psv`, 693 MB) | ❌ | Over GitHub's 100 MB file limit; re-downloadable from NCEI |
-| `data/raw/ghcnd/`, `data/raw/ghcnh/`, `data/raw/openmeteo/` | ❌ | Re-download anytime with the ingest scripts |
-| `data/processed/` | ❌ | Rebuild with `merge_daily.py` and `build_features.py` |
-| `data/plots/` | ❌ | Regenerate with `plots.py --save` |
+| `*.py`, `requirements.txt`, `README.md`, `changelogs/`, `.gitignore` | ✅ | Source and docs |
+| `data/raw/`, `data/processed/` | ✅ | Saves teammates a full re-fetch; refresh with update mode |
+| `data/DATA_SOURCES.md`, `data/source_docs/` | ✅ | Reference |
 | `config/default_locations.json`, `config/locations.json` | ✅ | Public station points and shareable areas |
 | `config/locations_private.json` | ❌ | Private areas (e.g. home coordinates) |
+| `*.psv` | ❌ | Raw GHCNh period-of-record files are over GitHub's 100 MB limit |
 | `venv/`, `.venv/`, `__pycache__/`, `.vscode/`, `.idea/` | ❌ | Local environment / editor files |
 | `Thumbs.db`, `desktop.ini`, `.DS_Store`, `~$*` | ❌ | OS and OneDrive/Office temp files |
 
-**New teammate setup:** after cloning, recreate the ignored parts locally:
+**Private areas:** files fetched with `--private` land in `data/raw/openmeteo/` and `data/processed/om/`
+under the area's name (e.g. `live_forecast_my_yard_hourly.csv`). They hold no coordinates, but the name
+shows the area exists. Add ignore patterns for private area names before committing them.
+
+**Large files:** keep every committed file under 100 MB. The biggest current CSVs are about 24 MB
+(Open-Meteo archive, GHCNh airport).
+
+**New teammate setup:**
 
 ```bash
 pip install -r requirements.txt
-python manual_location_input.py              # optional: add private areas (answer Enter at "Private area?")
-python ingest_ghcnd.py
-python ingest_ghcnh.py
-python ingest_openmeteo/ingest_om.py
+python manual_location_input.py               # optional: add private areas
 python ingest_openmeteo/ingest_om.py --private   # only if you added private areas
-python merge_daily.py
-python build_features.py
+# everything else is already in data/; refresh with the Quick start steps when needed
 ```
 
-**If something ignored was committed earlier**, git keeps tracking it. Stop tracking it without deleting the local copy:
-
-```bash
-git rm -r --cached data/raw/ghcnd data/raw/ghcnh data/raw/openmeteo data/processed data/plots config/locations_private.json
-```
-
-Before committing `config/locations.json`, run `python manual_location_input.py list` and check that
-nothing personal is marked `private: no`. Output files of private areas land in the (ignored)
-`data/raw/openmeteo/` folders, but their file names contain the area name.
-
-**Adding a new data source:** if its data comes from a script, add its `data/raw/<source>/` folder to `.gitignore`. If it's collected by hand, put it in `data/manually_obtained/` and commit it (keep single files under 100 MB).
+**Adding a new data source:** put its fetch script in the project root (or a subfolder like
+`ingest_openmeteo/`), save to `data/raw/<source>/`, and use `ingest_update.py` if it fetches by year.
 
 ---
 
@@ -410,44 +490,43 @@ nothing personal is marked `private: no`. Output files of private areas land in 
 
 | Column | Unit | Notes |
 |---|---|---|
-| `date` | local date | |
+| `DATE` | local date | |
 | `station` | — | GHCN ID |
-| `snwd_mm` | mm | snow depth (inch-converted, so 25.4 mm steps) |
-| `snow_mm` | mm | new snowfall |
-| `prcp_mm` | mm | liquid-equivalent precip |
-| `snow_swe_mm` | mm | water equivalent of new snowfall; CoCoRaHS only (0% at the other two stations) |
-| `tmax_c`, `tmin_c` | °C | empty for CoCoRaHS |
+| `SNWD` | mm | snow depth (inch-converted, so 25.4 mm steps) |
+| `SNOW` | mm | new snowfall |
+| `PRCP` | mm | liquid-equivalent precip |
+| `WESF` | mm | water equivalent of new snowfall (mostly CoCoRaHS) |
+| `WESD` | mm | water equivalent of snow on the ground (Forecast Office, airport) |
+| `TMAX`, `TMIN` | °C | empty for CoCoRaHS |
 
 ### `data/raw/ghcnh/*_hourly.csv` — one row per hour (hour-ending)
 
 | Column | Unit | Notes |
 |---|---|---|
-| `ts_utc` | UTC | |
+| `ts_utc`, `ts_local` | UTC / America/Anchorage | |
 | `station` | — | |
-| `ts_local` | America/Anchorage | |
-| `temp_c`, `dewpt_c` | °C | hourly mean |
-| `rh_pct` | % | |
-| `prcp_mm` | mm/h | max within window (see Module 1b) |
-| `snwd_mm` | mm | last reading in the hour; sparse (~12% of hours) |
+| `temperature`, `dew_point_temperature` | °C | hourly mean |
+| `relative_humidity` | % | |
+| `precipitation` | mm/h | max within window (see Module 1b) |
+| `snow_depth` | mm | last reading in the hour; sparse |
 | `snow_intensity` | 0–3 | `<NA>` = no report that hour |
-| `snowing` | bool | `snow_intensity > 0` |
-| `freezing_precip` | bool | |
+| `snowing`, `freezing_precip` | bool | |
 
 ### `data/raw/openmeteo/**/*_hourly.csv` — one row per hour
 
-Same columns for `archive_*`, `historical_forecast/historical_forecast_*` and `live_forecast/live_forecast_*`.
-
 | Column | Unit |
 |---|---|
-| `ts_utc`, `ts_local` | UTC / local |
-| `fetched_utc` | UTC — **live forecast only**: when the forecast was pulled |
-| `temp_c`, `dewpt_c` | °C |
-| `rh_pct`, `cloud_pct` | % |
-| `prcp_mm`, `rain_mm`, `snowfall_mm`, `snwd_mm` | mm (`snwd_mm` not used downstream) |
-| `wx_code` | WMO code |
+| `time`, `ts_local` | UTC / local |
+| `fetched_utc` | UTC, **live forecast only**: when the forecast was pulled |
+| `temperature_2m`, `dew_point_2m` | °C |
+| `relative_humidity_2m`, `cloud_cover` | % |
+| `precipitation`, `rain` | mm |
+| `snowfall` | cm |
+| `snow_depth` | m (not used downstream) |
+| `weather_code` | WMO code |
 | `snow_intensity`, `snowing`, `freezing_precip` | 0–3 / bool / bool |
 
-### `data/processed/daily_<area>.csv` — one row per local day, 2015 → now
+### `data/processed/daily_stations.csv` — one row per local day, 2015 → now
 
 | Columns | Unit | Notes |
 |---|---|---|
@@ -455,34 +534,56 @@ Same columns for `archive_*`, `historical_forecast/historical_forecast_*` and `l
 | `obs_snwd_mm`, `obs_snow_mm`, `obs_prcp_mm` | mm | ground truth: Forecast Office, airport-filled |
 | `obs_tmax_c`, `obs_tmin_c` | °C | |
 | `obs_filled` | bool | snow depth came from the airport that day |
+| `obs_snwd_swe_mm` | mm | Forecast Office WESD (~59% coverage) |
 | `cc_snwd_mm` | mm | CoCoRaHS snow depth (not shifted) |
 | `cc_snow_mm`, `cc_prcp_mm`, `cc_snow_swe_mm` | mm | CoCoRaHS 24-h totals, shifted back one day |
-| `ap_temp_mean_c`, `ap_temp_min_c`, `ap_temp_max_c` | °C | airport hourly observations |
+| `ap_temp_mean_c`, `ap_temp_min_c`, `ap_temp_max_c` | °C | airport hourly |
 | `ap_prcp_mm` | mm | |
-| `ap_snow_hours`, `ap_freezing_hours` | hours | 0 also on days with no reports; check `ap_hours_reported` |
+| `ap_snow_hours`, `ap_freezing_hours` | hours | blank on days with no reports |
 | `ap_snow_intensity_max` | 0–3 | |
 | `ap_hours_reported` | hours | |
-| `om_arch_*`, `om_fc_*`: `snowfall_mm`, `prcp_mm`, `rain_mm` | mm | Open-Meteo daily sums at the chosen area |
-| `om_arch_*`, `om_fc_*`: `temp_mean_c`, `temp_min_c`, `temp_max_c` | °C | |
-| `om_arch_*`, `om_fc_*`: `snow_hours` | hours | |
+| `ap_snwd_mm` | mm | last clean hourly depth of the day |
+| `ap_snwd_readings`, `ap_snwd_removed` | count | clean / removed hourly depth readings |
 
-### `data/processed/features_<area>.csv` — one row per day, Oct–May, winter 2016 → now
+### `data/processed/om/<area>/daily_om_{archive,forecast}_<area>.csv` — one row per local day
+
+Prefix `om_arch_` (archive) or `om_fc_` (historical forecast):
+
+| Columns | Unit |
+|---|---|
+| `date` | — |
+| `*_snowfall_mm`, `*_prcp_mm`, `*_rain_mm` | mm |
+| `*_temp_mean_c`, `*_temp_min_c`, `*_temp_max_c` | °C |
+| `*_snow_hours` | hours (blank on days with no data) |
+
+### `data/processed/features.csv` — one row per day, Oct–May, winter 2016 → now
 
 | Columns | Unit | Notes |
 |---|---|---|
 | `date`, `winter` | — | |
-| `split` | — | `train` / `val` / `test` / `unused` |
-| `usable` | bool | all features and target present |
-| `y_snow_mm` | mm | **target**: station daily snowfall |
-| `om_snowfall_mm`, `om_prcp_mm`, `om_rain_mm` | mm | features |
+| `split` | — | `train` / `val` / `test` / `other` |
+| `usable` | bool | target and all features present |
+| `y_gain_mm` | mm | **target**: daily station depth change |
+| `om_snowfall_mm`, `om_prcp_mm`, `om_rain_mm`, `om_swe_mm` | mm | features |
 | `om_rain_frac` | 0–1 | rain share of the day's precipitation |
 | `om_temp_mean_c`, `om_temp_min_c`, `om_temp_max_c`, `om_temp_range_c` | °C | features |
 | `om_snow_hours` | hours | feature |
 | `om_snowfall_prev_mm`, `om_snowfall_next_mm`, `om_temp_mean_prev_c` | mm / °C | neighbouring-day features |
-| `season_sin`, `season_cos` | −1 to 1 | position in the snow year (1 Oct = start) |
-| `obs_snwd_mm`, `obs_snwd_change_mm`, `obs_filled` | mm / bool | Kalman observations; not features |
+| `snwd_start_mm` | mm | feature: depth at the start of the day |
+| `season_sin`, `season_cos` | −1 to 1 | position in the calendar year |
+| `event_id` | — | snowfall event number, blank outside events |
+| `obs_snwd_mm`, `obs_snow_mm`, `obs_tmax_c`, `obs_filled` | mm / °C / bool | testing and Kalman validation only |
 | `cc_snwd_mm`, `cc_snow_mm` | mm | held-out CoCoRaHS; not features |
 
+### `data/processed/predictions/correction_<family>.csv`
+
+| Columns | Notes |
+|---|---|
+| `date` | |
+| `p_rise` | probability that depth rises |
+| `amount_mm` | predicted gain if it rises |
+| `pred_mm` | `p_rise × amount_mm` |
+| `split`, `event_id`, `y_gain_mm` | for scoring |
 
 ---
 
@@ -492,54 +593,75 @@ Same columns for `archive_*`, `historical_forecast/historical_forecast_*` and `l
 
 | Finding | Evidence | Decision |
 |---|---|---|
-| Forecast Office and airport daily records are effectively the **same measurement** | Snow depth 2000–26: 83.7% identical days, r = 0.998, mean diff 0 mm, same peak date. Snowfall 2023–26: 95.9% identical | Use Forecast Office; fill its gaps from the airport. **Never** feed both to the Kalman filter as independent observations |
-| Forecast Office is **not** in GHCN-Hourly | HTTP 404 | Hybrid: daily truth from GHCNd, hourly timing from GHCNh airport |
-| Airport hourly data is strong | temp 99.9%, precip 89.6%, depth ~7 readings/day when snow is on the ground | Main hourly source |
+| Forecast Office and airport daily records are effectively the **same measurement** | Snow depth 2000–26: 83.7% identical days, r = 0.998, mean diff 0 mm. Snowfall ~100% identical | Use Forecast Office; fill gaps from the airport. **Never** feed both to the Kalman filter as independent observations |
+| Forecast Office is **not** in GHCN-Hourly | HTTP 404 | Hybrid: daily truth from GHCN-Daily, hourly timing from GHCNh airport |
+| Airport hourly data is strong | temp 99.9%, precip 89.6%, depth ~7 readings/day with snow on the ground | Main hourly source |
 | Elmendorf is weak | precip 17%, depth 3/day | Dropped from `ingest_ghcnh.py` |
-| 2026 GHCNh file has ~6× normal rows | 70,332 vs ~12,000 | Duplicates merged in `tidy()` |
+| GHCNh hourly depth has whole bad periods | 13–37% of daily depth in 2000–02, ~65% in early 2010, ~1.5× in winter 2011–12; from 2013 88% of days within 30 mm | `hourly_clean_depth.py`: drop before 2013, check the rest against daily depth |
+| GHCNh depth values are rounded inches | Steps of 30, 50, 80, 130 mm … | Account for in measurement noise `R` |
+| The airport reports WESD | 2,672 days (Forecast Office 3,574) | Could fill Forecast Office WESD gaps |
 | Recent winters were much snowier than the long-term record | Median winter depth 305 mm (2000–26) vs ~580 mm (2023–26) | Always compare sources over matching dates |
 
 ### CoCoRaHS AK-AB-52
 
 | Finding | Evidence | Decision |
 |---|---|---|
-| The station has 11 winters of data | 30 Sep 2015 → now, 95% coverage in GHCN-Daily | Long enough to train on, not only to test on |
-| Snow depth differs from the Forecast Office by a real amount | 2023–26 snow days: r = 0.963, typical gap 48 mm, offset −9 mm (airport: 0.987, 22 mm) | Held-out test site; ~5 cm starting uncertainty for yard predictions |
-| Snowfall is dated one day later | 07:00 readings on 339 of 344 days (2025–26); correlation 0.517 same day, 0.879 shifted back one day, 0.889 on 3-day totals | Shifted back one day in `merge_daily.py` |
-| GHCN-Daily carries its snowfall water content | `snow_swe_mm` 94% coverage; snowpack water content is never reported | No separate CoCoRaHS ingest needed |
-| Its winter snowfall totals run 10–15% below the station | Per-winter totals 2015–2025 | Partly its missing days (89% coverage); not yet a confirmed site difference |
+| 11 winters of data | 30 Sep 2015 → now, ~89% coverage | Held-out test site |
+| Snow depth differs from the Forecast Office by a real amount | 2023–26 snow days: r = 0.963, typical gap 48 mm, offset −9 mm | ~5 cm starting uncertainty for yard predictions |
+| Snowfall is dated one day later | 07:00 readings; correlation 0.47 same day vs 0.84 shifted back one day | Shifted back one day in `merge_daily.py` |
+| Real snow-to-liquid ratio ~13:1 | Median 13:1; ~15:1 in deep cold, ~10:1 above freezing | Open-Meteo's fixed 7:1 is too low |
+| Winter snowfall totals run 10–15% below the station | Per-winter totals | Partly missing days; not yet a confirmed site difference |
 
 ### Open-Meteo
 
 | Finding | Evidence | Decision |
 |---|---|---|
-| Snow depth is unusable from either source | Archive bias swings +0.4 to +43 cm by winter (overall +14.6 cm, MAE 22.6 cm, n = 2079). Both sources near zero for all of winter 2025–26 (126 days) while stations had snow. Forecast depth in winters 2022–24 matches the station within ~2 cm, too close to be independent | Snow depth excluded in `merge_daily.py` |
-| Archive and forecast are identical from winter 2022 | Same snowfall and temperature in every shared winter | Use the archive only; forecast columns are redundant |
-| Archive snowfall is ~3× the station in winters 2014–2015 | 285 vs 90 cm (winter 2015) | Train from winter 2016 |
-| Open-Meteo under-counts snowfall | 65–113% of station per winter, ~80% on average (2016–2025) | Correction-model target |
-| Winter 2025–26 inputs are usable | Snowfall 66% of station, temperature within 1 °C | Keep that winter for snowfall and temperature |
-| Winter temperature is within about 1 °C of the airport | Nov–Mar means, every winter 2014–2025 | Usable as-is |
-| Models over-count snowing hours | ~670/yr (forecast, airport point) vs ~430/yr observed | Correction-model target |
-| Models never produce freezing-rain codes | 0 hours in all Open-Meteo pulls | Freezing-precip flag comes **only** from GHCNh airport (175 h; Elmendorf had 375 h before it was dropped) |
-| Model grid elevations are fine | UAA-area point 47 m, airport 32 m | No elevation correction needed |
-| Archive data is short-range model output, not day-ahead forecasts | Open-Meteo method | Forecasts 1–3 days ahead will be less accurate than training data suggests; note in evaluation |
-| Open-Meteo snowfall is a fixed 7:1 conversion of its frozen precipitation | Ratio is exactly 7.0 on most snow days | Its snowfall column adds nothing beyond precipitation minus rain; the real ratio at CoCoRaHS is nearer 14:1 |
-| Using Open-Meteo snowfall as-is is off by 17–20 mm on a typical snow day | MAE per split: 17.1 / 20.3 / 18.0 mm (snow days), 6.6 / 9.3 / 5.8 mm (all days) | Baseline the correction model must beat |
-| Simple scaling does not help | × 1.21 fitted on train leaves MAE unchanged (17.1 → 17.7 mm) | The error is which days get snow, not the overall amount |
-| Open-Meteo shows snowfall on many days with none | False alarms on 18–22% of days; missed snow on ~1% | Correction model in two parts: does it snow, then how much |
+| Snow depth is unusable | Archive bias +0 to +43 cm by winter; near zero all of 2025–26; a fixed rescale barely helps (25.8 → 24.9 cm) | Excluded in `merge_daily.py`; evaluation baseline only |
+| Historical forecast = archive at the station points **from 2017** | `forecast_office`: snowfall, precip, temperature and snow hours identical on 100% of days 2017–2025 | Interchangeable; `om_fc` is the current input, the archive adds winters 2015–2016 |
+| The three station points share one grid cell | Archive identical; forecast files byte-identical | One Open-Meteo point covers all three stations |
+| UAA points get different data | Different raw files | Per-area files still needed for farther points |
+| Historical forecast = archive at the station points **from 2017** | `forecast_office`: snowfall, precip, temperature and snow hours identical on 100% of days 2017–2025 | Interchangeable from 2017; `om_fc` chosen as the model input |
+| Open-Meteo under-counts snowfall | ~80% of station per winter on average (2016–2025) | Correction-model target |
+| Snowfall is a fixed 7:1 conversion of frozen precip | Ratio exactly 7.0 on most snow days | Snowfall adds little beyond precip − rain (`om_swe_mm`) |
+| Open-Meteo shows snowfall on many days with none | False alarms on 18–22% of days; missed snow ~1% | Correction model in two parts: does it rise, then how much |
+| Winter temperature within ~1 °C of the airport | Nov–Mar means, every winter | Usable as-is |
+| Models over-count snowing hours | ~670/yr vs ~430/yr observed | Correction-model input, not truth |
+| Models never produce freezing-rain codes | 0 hours in all pulls | Freezing-precip flag comes **only** from GHCNh airport |
+| Model grid elevations are fine | UAA point 47 m, airport 32 m | No elevation correction |
+| Archive / historical forecast are short-range model output | Open-Meteo method | Forecasts 1–3 days ahead will be less accurate than training suggests; note in evaluation |
+
+### Model results so far (target: daily depth gain)
+
+| Model | Val daily / event MAE (mm) | Test daily / event MAE (mm) | Test alert POD / FAR |
+|---|---|---|---|
+| `zero` | 41.8 / 84.0 | 42.1 / 75.4 | 0.00 / — |
+| `om_raw` (best baseline) | 31.9 / 44.9 | 33.6 / 50.1 | 0.69 / 0.25 |
+| `om_scaled` | 32.4 / 47.0 | 34.8 / 52.7 | 0.69 / 0.18 |
+| `simple` (C = 10, α = 100) | 30.5 / 42.3 | 32.3 / 53.6 | 0.77 / 0.23 |
+| `gbm` (lr 0.03, depth 2, leaf 3) | 30.3 / 37.9 | 32.5 / 51.5 | 0.77 / 0.17 |
+
+- Scaling Open-Meteo snowfall doesn't help: the error is which days get snow, not the overall amount.
+- The correction models improve daily error and alert hits, but event totals don't beat `om_raw` on test yet.
+
+### Starting values for the Kalman filter (from the raw data)
+
+New snow → depth ≈ 0.84 × snowfall (r = 0.91); melt ≈ 4 mm per °C of TMAX above 0; settling ≈ 6 mm/day
+on cold days; station snow-to-water ratio ≈ 13.7:1.
 
 ### Modeling decisions so far
 
-- **Training data:** winters 2016 onward, Open-Meteo archive inputs at the airport point, station ground truth.
-- **Testing:** CoCoRaHS AK-AB-52 held out, and/or whole winters held out.
-- **Yard predictions:** station-based estimates with Open-Meteo inputs at the yard's coordinates and
-  ~5 cm uncertainty. The model takes no yard observations.
-- **Manual yard measurements:** kept out of training; used only as a spot check of final
-  predictions (limitation: the model cannot learn a yard-specific offset).
+- **Training data:** winters 2016 onward, Open-Meteo historical forecast at `forecast_office`, station ground truth.
+- **Target:** daily station snow-depth change (`y_gain_mm`).
+- **`snwd_start_mm`:** yesterday's station depth in training; the Kalman state at prediction time.
 - **Split:** by whole winters. Train 2016–2021, validate 2022–2023, test 2024–2025.
-- **Correction model:** two parts, one deciding whether it snows that day and one predicting how much.
-- **Filters:** a standard Kalman filter on snow depth first, then an unscented Kalman filter
-  (depth plus settling rate) as a comparison.
+- **Testing:** CoCoRaHS AK-AB-52 held out, and whole winters held out.
+- **Yard predictions:** station-based estimates with Open-Meteo inputs at the yard's coordinates and ~5 cm
+  uncertainty. No yard observations go into the model.
+- **Manual yard measurements:** spot check of final predictions only (the model can't learn a yard offset).
+- **Correction model:** two parts (does depth rise; how much). Its output becomes the filter's input and feeds `Q`.
+- **Filters:** a standard Kalman filter on depth first, then an unscented Kalman filter (depth + settling rate)
+  as a comparison.
+- **Settings:** 5 cm alert threshold; wind excluded for now; manual measurements up to ~24 cm.
 
 ---
 
@@ -547,46 +669,52 @@ Same columns for `archive_*`, `historical_forecast/historical_forecast_*` and `l
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `Skipping archive_<area>_hourly.csv (not found...)` | No Open-Meteo files for that area name | Check the name in `config/default_locations.json` or `python manual_location_input.py list`, then run `python ingest_openmeteo/ingest_om_archive.py --areas <name>` |
-| `Unknown area(s): <name>. Available: …` | Name not in the chosen set (private names need `--private`; shareable names must not use it) | Use a name from the `Available:` list, or add/remove `--private` |
-| `No areas saved in config/locations_private.json` | `--private` with no private areas | Add one with `python manual_location_input.py` (Enter at "Private area?") |
-| `ModuleNotFoundError: No module named 'openmeteo_common'` | Open-Meteo script run with `python -m ingest_openmeteo.<script>` | Run it as a file: `python ingest_openmeteo/<script>.py` |
-| `FileNotFoundError: … config/default_locations.json` | Open-Meteo script run from inside `ingest_openmeteo/` (or another folder) | `cd` into `base_dir/` and run `python ingest_openmeteo/<script>.py` |
-| `Invalid area name '…'` | Name with uppercase, spaces, dashes or double underscores | Use lowercase letters, numbers and single underscores, e.g. `my_yard` |
-| Daily station files suddenly start in a recent year | `ingest_ghcnd.py --start-year` overwrites all stations | Rerun `python ingest_ghcnd.py` with no `--start-year` |
-| `HTTP 429 - Minutely API request limit exceeded` | Open-Meteo counts a 1-year/9-variable request as ~26 calls (600/min limit) | Built-in retry handles it. If years were `skipped`, wait a minute and rerun that script (with `--areas` / `--start-year` to fetch only what's missing) |
-| `GH001: Large files detected` on `git push` | A file over 100 MB was committed (e.g. a raw `.psv`) | Add it to `.gitignore`, `git reset --soft origin/main`, `git rm --cached <file>`, commit again |
-| `No file matching data/raw/ghcnd/...` | Script run from the wrong folder, or Module 1 not run | `cd` into `base_dir/`; run `ingest_ghcnd.py` |
-| `PerformanceWarning: DataFrame is highly fragmented` | Many-column PSV read | Harmless; `df.copy()` after reading silences it |
+| `Skipping …/archive_<area>_hourly.csv (not found)` | No Open-Meteo files for that area | Check the name with `python manual_location_input.py list` or `config/default_locations.json`, then `python ingest_openmeteo/ingest_om_archive.py --areas <name>` |
+| `No file data/processed/om/<area>/daily_om_forecast_<area>.csv. Run merge_daily.py first.` | `build_features.py --area` before merging that area | `python merge_daily.py --area <name>` |
+| `FileNotFoundError: data/processed/features.csv` | `baselines.py` / `correction_model.py` before Module 6 | `python build_features.py` |
+| `TypeError: … unexpected keyword argument 'include_groups'` | pandas older than 2.2 | `pip install -U -r requirements.txt` |
+| `Unknown area(s): <name>. Available: …` | Name not in the chosen set (private names need `--private`) | Use a name from the list, or add/remove `--private` |
+| `No areas saved in config/locations_private.json` | `--private` with no private areas | Add one with `python manual_location_input.py` |
+| `ModuleNotFoundError: No module named 'openmeteo_common'` | Open-Meteo script run with `python -m …` | Run it as a file: `python ingest_openmeteo/<script>.py` |
+| `FileNotFoundError: … config/default_locations.json` | Script run from inside `ingest_openmeteo/` | `cd` into `base_dir/` |
+| `Invalid area name '…'` | Uppercase, spaces, dashes or double underscores | Use e.g. `my_yard` |
+| A raw file lost its older years | Old scripts replaced files; current ones merge | Restore it from git (`git restore data/raw/...`) or re-fetch with `--full` |
+| `HTTP 429 - Minutely API request limit exceeded` | Open-Meteo counts a 1-year request as ~26 calls (600/min) | Built-in retry handles it. If years were `skipped`, wait and rerun (update mode fetches only what's missing) |
+| `GH001: Large files detected` on `git push` | A file over 100 MB was committed | Add it to `.gitignore`, `git reset --soft origin/main`, `git rm --cached <file>`, commit again |
+| `No file matching data/raw/ghcnd/...` | Wrong folder, or Module 1 not run | `cd` into `base_dir/`; run `ingest_ghcnd.py` |
+| `PerformanceWarning: DataFrame is highly fragmented` | Many-column PSV read | Harmless |
 
 ---
 
 ## Roadmap
 
-- [x] Module 1 — GHCN-Daily ingest (includes CoCoRaHS AK-AB-52 as `US1AKAB0052`)
-- [x] Module 1b — GHCN-Hourly ingest
-- [x] Module 2 — Open-Meteo ingest, split into `ingest_openmeteo/` (archive, historical forecast, live forecast, `ingest_om.py` runner); failed years and areas are skipped
-- [x] Location files split: `default_locations.json` (stations), `locations.json` (shareable), `locations_private.json` (private, `--private`)
-- [x] Module 1b — Elmendorf AFB removed from GHCN-Hourly ingest
-- [x] Location helper, plotting helper
+- [x] Module 1 — GHCN-Daily ingest (incl. CoCoRaHS AK-AB-52, WESF, WESD)
+- [x] Module 1b — GHCN-Hourly ingest (Elmendorf removed)
+- [x] Module 2 — Open-Meteo ingest in `ingest_openmeteo/` (archive, historical forecast, live forecast, runner)
+- [x] Location files split: default / shareable / private (`--private`)
+- [x] Update mode for all date-range ingests (`ingest_update.py`, `--full`)
+- [x] Raw data checks (`analyze_raw.py`)
+- [x] GHCNh hourly depth cleaning (`hourly_clean_depth.py`)
 - [x] ~~Module 3 — CoCoRaHS ingest~~ → covered by Module 1
-- [x] ~~Module 4 — Manual yard measurement log~~ → not a model input; collected by hand for post-result evaluation only
-- [x] Module 5 — Align & merge onto one daily timeline
-- [x] Module 6 — Feature engineering (correction-model features and target, Kalman observations)
-- [ ] Pending — point `merge_daily.py`, `plots.py` and `tests/d.py` at the moved historical-forecast files
-  (`data/raw/openmeteo/historical_forecast/`); until then they skip it (`om_fc_*` columns and forecast chart series missing, `tests/d.py` fails)
-- [ ] Pending — update the "run …" hints in `build_features.py` and `plots.py` to `python ingest_openmeteo/ingest_om_archive.py`
-- [ ] Pending — module docstring run commands in the Open-Meteo scripts and `ingest_om.py` (should read `python ingest_openmeteo/<script>.py`)
-- [ ] Modeling — snowfall correction model → standard Kalman filter (depth only) → shovel-window advisory
-- [ ] Comparison — unscented Kalman filter (depth + settling rate) vs the standard filter
+- [x] ~~Module 4 — Manual yard log as model input~~ → post-result spot checks only
+- [x] Module 5 — Daily timelines, one file per source group and area, saved comparison report
+- [x] Module 6 — Modeling table (depth-gain target, events, whole-winter splits)
+- [x] Module 7 — Shared scoring and baselines
+- [x] Module 8 — Two-part correction model (`simple`, `gbm`)
+- [x] Open-Meteo input: historical forecast (`om_fc`) chosen
+- [ ] Ignore patterns for private-area data files
+- [ ] `kf_params.py` — fit snow-to-depth factor, melt and settling on train winters; starting `Q` and `R`
+- [ ] `kalman_daily.py` — standard Kalman filter on daily depth (station snowfall first, then correction model)
+- [ ] Unscented Kalman filter (depth + settling rate) vs the standard filter
+- [ ] Open-Meteo Previous Runs API ingest (fixed 1–7 day lead times) and `eval_openmeteo.py`
+- [ ] Shovel-window advisory
 - [ ] Evaluation — CoCoRaHS / held-out winters, plus manual yard spot checks
+- [ ] Update `data/DATA_SOURCES.md` (WESD ✅, airport reports WESD, update mode)
 
-**Settings carried into modeling:** 5 cm snowfall alert threshold; wind excluded for now;
-manual measurements up to ~24 cm (half of average ground-to-knee height).
+---
 
 ## Data sources
 
 - NOAA NCEI — GHCN-Daily (Access Data Service), including CoCoRaHS station AK-AB-52 (Anchorage 4.7 SSW)
 - NOAA NCEI — GHCN-Hourly (GHCNh v1)
 - Open-Meteo — Historical Weather API, Historical Forecast API and Forecast API
-- CoCoRaHS — Station Snow Summary and Water Year Summary exports (reference copies in `data/manually_obtained/`)

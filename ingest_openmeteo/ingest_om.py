@@ -1,13 +1,13 @@
 """
 Run all three Open-Meteo ingest scripts with their default settings.
 
-  python -m ingest_openmeteo.ingest_om               # default_locations.json + locations.json
-  python -m ingest_openmeteo.ingest_om --private     # locations_private.json only
+  python ingest_openmeteo/ingest_om.py               # default_locations.json + locations.json
+  python ingest_openmeteo/ingest_om.py --private     # locations_private.json only
 
 Same as running, one after another (with --private added to each when given):
-  python -m ingest_openmeteo.ingest_om_archive
-  python -m ingest_openmeteo.ingest_om_hist_forecast
-  python -m ingest_openmeteo.ingest_om_forecast
+  python ingest_openmeteo/ingest_om_archive.py
+  python ingest_openmeteo/ingest_om_hist_forecast.py
+  python ingest_openmeteo/ingest_om_forecast.py
 
 Each script runs in its own process, so one failing does not stop the others.
 """

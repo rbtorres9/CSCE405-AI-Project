@@ -7,7 +7,7 @@ Usage:
   python manual_location_input.py remove my_yard
 
 Area names: lowercase letters, numbers and underscores (my_yard, lot_2).
-Output files then look like: data/raw/openmeteo/archive_my_yard_hourly.csv
+Output files then look like: data/raw/openmeteo/archive/archive_my_yard_hourly.csv
 """
 
 import argparse

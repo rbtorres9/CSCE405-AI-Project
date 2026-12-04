@@ -1,15 +1,28 @@
 """
-Module 6 — Build the modeling table from the merged daily data.
+Build the daily modeling table for the snow-depth-increase model.
 
-Reads data/processed/daily_<area>.csv and writes data/processed/features_<area>.csv with:
-  - the snowfall-correction model's target (station snowfall) and features (Open-Meteo archive only)
-  - the snow-depth observation series for the Kalman filter
-  - CoCoRaHS columns, kept only for testing
+Reads data/processed/daily_stations.csv joined with
+data/processed/om/<area>/daily_om_forecast_<area>.csv and writes data/processed/features.csv
+(default area) or data/processed/features_<area>.csv (other areas),
+one row per snow-season day (Oct-May):
+  - target: that day's station snow-depth change (today's depth minus yesterday's)
+  - features: Open-Meteo historical forecast for the day and its neighbours
+  - event_id: the snowfall event the day belongs to (<NA> outside events),
+    used to score snowfall days and per-event totals
+  - Kalman observations and CoCoRaHS columns, kept only for testing (never model inputs)
+  - usable: True when the target and every feature are present
   - a train / val / test split by whole winters
 
-  python build_features.py                # airport point (training)
-  python build_features.py --area uaa     # same table with Open-Meteo inputs at another area
+The target always comes from obs_* (Forecast Office, gaps filled from the airport). At other areas
+the table is for prediction only: the Open-Meteo inputs change, the station target does not.
+
+Other scripts import SPLITS, FIRST_WINTER, OM, TARGET, FEATURES and load_features from here
+so every model uses the same table and split.
+
+  python build_features.py                  # forecast_office point (training; matches obs_*)
+  python build_features.py --area uaa_ecb   # Open-Meteo inputs at another area (prediction only)
 """
+
 import argparse
 from pathlib import Path
 
@@ -18,124 +31,138 @@ import pandas as pd
 
 DATA_DIR = Path("data/processed")
 
-FIRST_WINTER = 2016                      # archive snowfall is ~3x too high before this
+OM = "om_fc"                  # Open-Meteo source: om_fc = historical forecast (chosen), om_arch = archive
+OM_FILE = "daily_om_forecast"   # merge_daily.py output prefix for om_fc
+DEFAULT_AREA = "forecast_office"   # Open-Meteo point matching the ground truth (obs_* is mostly Forecast Office)
+FIRST_WINTER = 2016           # om_fc starts Jan 2017; rows with missing inputs are flagged unusable
+MAX_GAP_DAYS = 1              # dry days allowed inside one event (snow, dry, snow = one storm)
 SEASON_MONTHS = [10, 11, 12, 1, 2, 3, 4, 5]
-SPLITS = {                               # whole winters, so no storm is split across sets
+SPLITS = {                    # whole winters, so no storm is split across sets
     "train": range(2016, 2022),          # winters 2016-2021
     "val": range(2022, 2024),            # winters 2022-2023
     "test": range(2024, 2026),           # winters 2024-2025
 }
 
-TARGET = "y_snow_mm"
+TARGET = "y_gain_mm"
 FEATURES = [
-    "om_snowfall_mm", "om_prcp_mm", "om_rain_mm", "om_rain_frac",
+    "om_snowfall_mm", "om_prcp_mm", "om_rain_mm", "om_swe_mm", "om_rain_frac",
     "om_temp_mean_c", "om_temp_min_c", "om_temp_max_c", "om_temp_range_c",
     "om_snow_hours",
     "om_snowfall_prev_mm", "om_snowfall_next_mm", "om_temp_mean_prev_c",
+    "snwd_start_mm",
     "season_sin", "season_cos",
 ]
-KEEP = ["obs_snwd_mm", "obs_snwd_change_mm", "obs_filled", "cc_snwd_mm", "cc_snow_mm"]
+# Kept for testing only. obs_snow_mm / obs_tmax_c feed the Kalman validation run, not the model.
+KEEP = ["event_id", "obs_snwd_mm", "obs_snow_mm", "obs_tmax_c", "obs_filled", "cc_snwd_mm", "cc_snow_mm"]
 
 
-def build(daily: pd.DataFrame) -> pd.DataFrame:
-    out = pd.DataFrame(index=daily.index)
-    out["winter"] = daily["winter"]
+# --- Loading ---
+def load_daily(area: str) -> pd.DataFrame:
+    """Station days with one area's Open-Meteo columns, renamed om_fc_* -> om_*."""
+    stations = pd.read_csv(DATA_DIR / "daily_stations.csv", parse_dates=["date"], index_col="date")
+    om_path = DATA_DIR / "om" / area / f"{OM_FILE}_{area}.csv"
+    if not om_path.exists():
+        raise SystemExit(f"No file {om_path}. Run merge_daily.py first.")
+    om = pd.read_csv(om_path, parse_dates=["date"], index_col="date")
+    om = om.iloc[1:-1]   # first/last day can hold only some hours, so their sums are low
+    om.columns = [c.replace(f"{OM}_", "om_", 1) for c in om.columns]
+    return stations.join(om, how="left")   # keep station days only
 
-    # Target: what the station actually measured.
-    out[TARGET] = daily["obs_snow_mm"]
 
-    # Features: Open-Meteo archive only, because that is all the app has at prediction time.
-    for col in ("snowfall_mm", "prcp_mm", "rain_mm", "temp_mean_c", "temp_min_c", "temp_max_c", "snow_hours"):
-        out[f"om_{col}"] = daily[f"om_arch_{col}"]
+# --- Event Detection ---
+def mark_events(daily: pd.DataFrame) -> pd.Series:
+    """Event number for each day (<NA> outside events). Consecutive snow days form one event;
+    a gap of up to MAX_GAP_DAYS dry days between two snow days keeps the event going."""
+    snow = daily["obs_snow_mm"].fillna(0) > 0
+    day = pd.Series(np.arange(len(daily)), index=daily.index)
+    last_snow = day.where(snow).ffill()
+    next_snow = day.where(snow).bfill()
+    gap = next_snow - last_snow - 1
+    inside = snow | (gap <= MAX_GAP_DAYS)
+    start = inside & ~inside.shift(1, fill_value=False)
+    return start.cumsum().where(inside).astype("Int64")
+
+
+# --- Features ---
+def add_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Target and model inputs. Computed on the full daily table so shifts see real neighbours."""
+    out = df.copy()
+    out[TARGET] = out["obs_snwd_mm"] - out["obs_snwd_mm"].shift(1)
+
+    out["om_swe_mm"] = (out["om_prcp_mm"] - out["om_rain_mm"]).clip(lower=0)
     out["om_rain_frac"] = (out["om_rain_mm"] / out["om_prcp_mm"]).where(out["om_prcp_mm"] > 0, 0.0)
+    out.loc[out["om_prcp_mm"].isna(), "om_rain_frac"] = np.nan
     out["om_temp_range_c"] = out["om_temp_max_c"] - out["om_temp_min_c"]
 
-    # Neighbouring days: a storm's timing is often off by a few hours across midnight.
     out["om_snowfall_prev_mm"] = out["om_snowfall_mm"].shift(1)
     out["om_snowfall_next_mm"] = out["om_snowfall_mm"].shift(-1)
     out["om_temp_mean_prev_c"] = out["om_temp_mean_c"].shift(1)
 
-    # Position in the snow year (1 Oct = 0) as a smooth cycle.
-    # count days from 1 Oct of each winter's start year (leap-year safe) ---
-    idx = out.index
-    season_start = pd.to_datetime(pd.DataFrame({
-        "year": idx.year - (idx.month < 10).astype(int),
-        "month": 10, "day": 1}))
-    day_of_season = (idx - pd.DatetimeIndex(season_start)).days
-    out["season_sin"] = np.sin(2 * np.pi * day_of_season / 365)
-    out["season_cos"] = np.cos(2 * np.pi * day_of_season / 365)
+    out["snwd_start_mm"] = out["obs_snwd_mm"].shift(1)   # depth at the start of the day (yesterday's reading)
 
-    # Kalman observations and held-out CoCoRaHS columns (never used as features).
-    out["obs_snwd_mm"] = daily["obs_snwd_mm"]
-    out["obs_snwd_change_mm"] = daily["obs_snwd_mm"].diff()
-    out["obs_filled"] = daily["obs_filled"]
-    out["cc_snwd_mm"] = daily["cc_snwd_mm"]
-    out["cc_snow_mm"] = daily["cc_snow_mm"]
+    angle = 2 * np.pi * out.index.day_of_year / 365.25
+    out["season_sin"] = np.sin(angle)
+    out["season_cos"] = np.cos(angle)
 
-    out = out[out.index.month.isin(SEASON_MONTHS) & (out["winter"] >= FIRST_WINTER)].copy()
-
-    out["split"] = "unused"              # e.g. the current, unfinished winter
-    for name, winters in SPLITS.items():
-        out.loc[out["winter"].isin(winters), "split"] = name
-    out["usable"] = out[FEATURES + [TARGET]].notna().all(axis=1)
-
-    return out[["winter", "split", "usable", TARGET] + FEATURES + KEEP]
+    out["event_id"] = mark_events(out)
+    return out
 
 
-def mae(pred: pd.Series, truth: pd.Series) -> float:
-    return float((pred - truth).abs().mean())
+def split_of(winter: pd.Series) -> pd.Series:
+    """Split name per row; winters outside SPLITS (e.g. the current one) are 'other'."""
+    lookup = {w: name for name, winters in SPLITS.items() for w in winters}
+    return winter.map(lookup).fillna("other")
 
 
-def report(df: pd.DataFrame) -> None:
-    ok = df[df["usable"]]
-    print(f"\nRange: {df.index.min().date()} -> {df.index.max().date()} ({len(df)} days, {len(ok)} usable)")
+def build(area: str) -> pd.DataFrame:
+    df = add_features(load_daily(area))
+    df = df[df.index.month.isin(SEASON_MONTHS) & (df["winter"] >= FIRST_WINTER)]
+    out = df[["winter"]].copy()
+    out["split"] = split_of(df["winter"])
+    out["usable"] = df[[TARGET] + FEATURES].notna().all(axis=1)
+    out = out.join(df[[TARGET] + FEATURES + KEEP])
+    out.index.name = "date"
+    return out
 
-    counts = ok.groupby("split").agg(days=(TARGET, "size"),
-                                     snow_days=(TARGET, lambda s: int((s > 0).sum())),
-                                     snowfall_cm=(TARGET, lambda s: round(s.sum() / 10)))
-    print("\nRows per split:")
-    print(counts.to_string())
 
-    # Baselines the correction model has to beat (mean absolute error, mm per day).
-    train = ok[ok["split"] == "train"]
-    scale = train[TARGET].sum() / train["om_snowfall_mm"].sum()
-    rows = []
-    for name in SPLITS:
-        part = ok[ok["split"] == name]
-        snow = part[(part[TARGET] > 0) | (part["om_snowfall_mm"] > 0)]
-        rows.append({
-            "split": name,
-            "raw_all": mae(part["om_snowfall_mm"], part[TARGET]),
-            "scaled_all": mae(part["om_snowfall_mm"] * scale, part[TARGET]),
-            "raw_snow_days": mae(snow["om_snowfall_mm"], snow[TARGET]),
-            "scaled_snow_days": mae(snow["om_snowfall_mm"] * scale, snow[TARGET]),
-            "false_alarm_%": 100 * ((part["om_snowfall_mm"] > 0) & (part[TARGET] == 0)).mean(),
-            "missed_%": 100 * ((part["om_snowfall_mm"] == 0) & (part[TARGET] > 0)).mean(),
-        })
-    print(f"\nBaselines, MAE in mm/day (scaled = Open-Meteo x {scale:.2f}, fitted on train):")
-    print(pd.DataFrame(rows).set_index("split").round(1).to_string())
+# one place for the output file name
+def features_path(area: str = DEFAULT_AREA) -> Path:
+    """features.csv for the default (training) area, features_<area>.csv for any other."""
+    name = "features.csv" if area == DEFAULT_AREA else f"features_{area}.csv"
+    return DATA_DIR / name
 
-    print("\nFeature correlation with the target (train):")
-    print(train[FEATURES].corrwith(train[TARGET]).round(2).sort_values(ascending=False).to_string())
+
+# read through features_path
+def load_features(area: str = DEFAULT_AREA) -> pd.DataFrame:
+    """Read a saved features file (for the model scripts)."""
+    return pd.read_csv(features_path(area), parse_dates=["date"], index_col="date",
+                       dtype={"event_id": "Int64"})
+
+
+def summary(df: pd.DataFrame) -> str:
+    g = df.groupby("split", sort=False)
+    t = pd.DataFrame({
+        "winters": g["winter"].agg(lambda w: f"{w.min()}-{w.max()}"),
+        "rows": g.size(),
+        "usable": g["usable"].sum(),
+        "events": g["event_id"].nunique(),
+        "gain_days": g[TARGET].apply(lambda y: int((y > 0).sum())),
+    })
+    return t.to_string()
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Build the modeling table")
-    p.add_argument("--area", default="airport", help="area key used by merge_daily.py (default: airport)")
+    p = argparse.ArgumentParser(description="Build the daily modeling table")
+    p.add_argument("--area", default=DEFAULT_AREA, help=f"Open-Meteo area (default: {DEFAULT_AREA})")
     args = p.parse_args()
 
-    src = DATA_DIR / f"daily_{args.area}.csv"
-    if not src.exists():
-        raise SystemExit(f"{src} not found. Run: python merge_daily.py --area {args.area}")
-    daily = pd.read_csv(src, parse_dates=["date"]).set_index("date")
-    if "om_arch_snowfall_mm" not in daily:
-        raise SystemExit(f"{src} has no Open-Meteo archive columns. Run: python ingest_openmeteo.py --areas {args.area}")
-
-    df = build(daily)
-    out_path = DATA_DIR / f"features_{args.area}.csv"
-    df.round(3).to_csv(out_path)
-    report(df)
-    print(f"\nSaved -> {out_path}")
+    df = build(args.area)
+    path = features_path(args.area)
+    df.round(3).to_csv(path)
+    print(f"Saved -> {path} ({df.index.min().date()} -> {df.index.max().date()}, {len(df)} rows)")
+    print(summary(df))
+    if args.area != DEFAULT_AREA:
+        print(f"Note: target is the Forecast Office station; use this table for prediction only.")
 
 
 if __name__ == "__main__":

@@ -1,15 +1,20 @@
 """
-Module 5 — Align & merge every source onto one daily timeline (Anchorage local days).
+Module 5 — Align every source onto daily timelines (Anchorage local days), one file per source group.
 
-Reads the raw CSVs from Modules 1, 1b and 2 and writes data/processed/daily_<area>.csv,
-one row per local calendar day. Prints coverage and per-winter snowfall totals per source.
-
+Reads the raw CSVs from Modules 1, 1b and 2 and writes, one row per local calendar day:
+  data/processed/daily_stations.csv              GHCN-Daily (FO + airport fill, CoCoRaHS) + GHCN-Hourly airport
+  data/processed/om/<area>/daily_om_archive_<area>.csv     Open-Meteo archive, per area
+  data/processed/om/<area>/daily_om_forecast_<area>.csv    Open-Meteo historical forecast, per area
+  All files share the same `date` index, so they join on it. `winter` is only in daily_stations.csv.
 Raw files keep each source's own field names (GHCN: SNWD, SNOW, ...; GHCNh: temperature, ...;
-Open-Meteo: temperature_2m, snowfall in cm, ...). They are renamed here to the unit-suffixed
-names the output has always used (snwd_mm, temp_c, ...), so build_features.py reads it unchanged.
+Open-Meteo: temperature_2m, snowfall in cm, ...). They are renamed here to unit-suffixed
+names (snwd_mm, temp_c, ...).
 
-  python merge_daily.py                   # Open-Meteo point: airport (use this for training)
-  python merge_daily.py --area uaa_ecb    # another saved area (use this for prediction)
+The station-vs-Open-Meteo report is printed and saved to data/processed/reports/station_vs_om_comparison/.
+
+  python merge_daily.py                        # stations + every area with raw Open-Meteo files
+  python merge_daily.py --area uaa_ecb         # stations + one area (also the report's area)
+  python merge_daily.py --compare airport      # report against another area
 """
 import argparse
 from pathlib import Path
@@ -20,8 +25,11 @@ from hourly_clean_depth import clean_snow_depth
 
 RAW = Path("data/raw")
 OUT_DIR = Path("data/processed")
+OM_OUT_DIR = OUT_DIR / "om"
+REPORT_DIR = OUT_DIR / "reports" / "station_vs_om_comparison"
 LOCAL_TZ = "America/Anchorage"
 START = "2015-01-01"   # first year with hourly airport data and Open-Meteo archive
+DEFAULT_COMPARE = "forecast_office"   # Open-Meteo point matching the ground truth (obs_* is mostly Forecast Office)
 
 DAILY_FILES = {
     "fo": "USC00500275_*.csv",   # Forecast Office (primary)
@@ -37,9 +45,9 @@ GHCNH_NAMES = {"temperature": "temp_c", "precipitation": "prcp_mm"}          # �
 OM_NAMES = {"temperature_2m": "temp_c", "precipitation": "prcp_mm", "rain": "rain_mm"}  # °C, mm, mm
 OM_SNOWFALL_CM_TO_MM = 10.0   # Open-Meteo returns snowfall in cm (see the ingest summary "API units")
 
-OM_FILES = {   # Open-Meteo source -> (subfolder/file prefix, output column prefix)
-    "archive": ("archive", "om_arch"),
-    "historical_forecast": ("historical_forecast", "om_fc"),
+OM_FILES = {   # Open-Meteo source -> (raw subfolder/file prefix, column prefix, output file prefix)
+    "archive": ("archive", "om_arch", "daily_om_archive"),
+    "historical_forecast": ("historical_forecast", "om_fc", "daily_om_forecast"),
 }
 
 
@@ -64,8 +72,19 @@ def load_hourly(path: Path, time_col: str) -> pd.DataFrame:
     return h
 
 
-def as_bool(s: pd.Series) -> pd.Series:
-    return s.astype("boolean").fillna(False).astype(bool)
+def hours_true(flag: pd.Series) -> pd.Series:
+    """Hours per day where the flag is True. Blank (not 0) on days with no reported hours."""
+    d = flag.astype("boolean").resample("D")
+    return d.sum().where(d.count() > 0)
+
+
+def finish(df: pd.DataFrame) -> pd.DataFrame:
+    """Trim to START and to the days that have data, then fill in every day so gaps show as blank rows."""
+    df = df.sort_index().loc[START:]
+    df = df.loc[df.first_valid_index():df.last_valid_index()]
+    df = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq="D"))
+    df.index.name = "date"
+    return df
 
 
 def station_block() -> pd.DataFrame:
@@ -77,7 +96,7 @@ def station_block() -> pd.DataFrame:
         out[f"obs_{col}"] = fo[col].combine_first(ap[col])
     out["obs_filled"] = fo["snwd_mm"].isna() & ap["snwd_mm"].notna()
 
-    # snowpack water equivalent, Forecast Office only (airport doesn't report it) 
+    # snowpack water equivalent, Forecast Office only (airport doesn't report it)
     if "snwd_swe_mm" in fo:
         out["obs_snwd_swe_mm"] = fo["snwd_swe_mm"]
 
@@ -102,9 +121,9 @@ def airport_hourly_block(ap_daily_snwd: pd.Series) -> pd.DataFrame:
         "ap_temp_min_c": d["temp_c"].min(),
         "ap_temp_max_c": d["temp_c"].max(),
         "ap_prcp_mm": d["prcp_mm"].sum(min_count=1),
-        "ap_snow_hours": as_bool(h["snowing"]).resample("D").sum(),
+        "ap_snow_hours": hours_true(h["snowing"]),
         "ap_snow_intensity_max": d["snow_intensity"].max(),
-        "ap_freezing_hours": as_bool(h["freezing_precip"]).resample("D").sum(),
+        "ap_freezing_hours": hours_true(h["freezing_precip"]),
         "ap_hours_reported": d["temp_c"].count(),
         "ap_snwd_mm": d["snow_depth_clean"].last(),
         "ap_snwd_readings": d["snow_depth_clean"].count(),
@@ -112,9 +131,23 @@ def airport_hourly_block(ap_daily_snwd: pd.Series) -> pd.DataFrame:
     })
 
 
+def build_stations() -> pd.DataFrame:
+    df = station_block().join(airport_hourly_block(load_daily("ap")["snwd_mm"]), how="outer")
+    df = finish(df)
+    df["obs_filled"] = df["obs_filled"].astype("boolean").fillna(False).astype(bool)
+    df.insert(0, "winter", df.index.year - (df.index.month < 7))   # Jan 2025 -> winter 2024
+    return df
+
+
+def om_areas(source: str) -> list[str]:
+    """Area keys with a raw hourly file for this Open-Meteo source."""
+    folder = OM_FILES[source][0]
+    paths = (RAW / "openmeteo" / folder).glob(f"{folder}_*_hourly.csv")
+    return sorted(p.name[len(folder) + 1:-len("_hourly.csv")] for p in paths)
+
 
 def openmeteo_block(source: str, area: str) -> pd.DataFrame | None:
-    folder, prefix = OM_FILES[source]
+    folder, prefix, _ = OM_FILES[source]
     path = RAW / "openmeteo" / folder / f"{folder}_{area}_hourly.csv"
     if not path.exists():
         print(f"Skipping {path} (not found)")
@@ -124,59 +157,80 @@ def openmeteo_block(source: str, area: str) -> pd.DataFrame | None:
     d = h.resample("D")
     # Open-Meteo snow depth is left out on purpose: the archive's bias swings 0 to 43 cm
     # between winters, and the forecast's depth is unreliable (near zero all of winter 2025-26).
-    return pd.DataFrame({
+    df = pd.DataFrame({
         f"{prefix}_snowfall_mm": d["snowfall_mm"].sum(min_count=1),
         f"{prefix}_prcp_mm": d["prcp_mm"].sum(min_count=1),
         f"{prefix}_rain_mm": d["rain_mm"].sum(min_count=1),
         f"{prefix}_temp_mean_c": d["temp_c"].mean(),
         f"{prefix}_temp_min_c": d["temp_c"].min(),
         f"{prefix}_temp_max_c": d["temp_c"].max(),
-        f"{prefix}_snow_hours": as_bool(h["snowing"]).resample("D").sum(),
+        f"{prefix}_snow_hours": hours_true(h["snowing"]),
     })
+    return finish(df)
 
 
-def report(df: pd.DataFrame) -> None:
-    print(f"\nRange: {df.index.min().date()} -> {df.index.max().date()} ({len(df)} days)")
+def save(df: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.round(2).to_csv(path)
+    print(f"Saved -> {path} ({df.index.min().date()} -> {df.index.max().date()}, {len(df)} days)")
+
+def report(stations: pd.DataFrame, om: list[pd.DataFrame], area: str) -> None:
+    """Station columns next to one Open-Meteo area: coverage and per-winter totals. Printed and saved."""
+    df = stations
+    for block in om:
+        df = df.join(block, how="left")   # keep station days only
+    lines = [f"Stations vs Open-Meteo area: {area}" + ("" if om else " (no Open-Meteo files found)"),
+             f"Range: {df.index.min().date()} -> {df.index.max().date()} ({len(df)} days)",
+             "", "Coverage % per column:"]
     cov = (df.drop(columns=["winter", "obs_filled"]).notna().mean() * 100).round(1)
-    print("Coverage % per column:")
-    print(cov.to_string())
+    lines.append(cov.to_string())
 
     cols = [c for c in ("obs_snow_mm", "cc_snow_mm", "om_arch_snowfall_mm", "om_fc_snowfall_mm") if c in df]
     season = df[df.index.month.isin([10, 11, 12, 1, 2, 3, 4])]
-    totals = (season.groupby("winter")[cols].sum(min_count=1) / 10).round(0)
-    totals.columns = [c.replace("_mm", "_cm") for c in totals.columns]
-    print("\nSnowfall per winter, Oct-Apr (cm):")
-    print(totals.to_string())
+    snow = (season.groupby("winter")[cols].sum(min_count=1) / 10).round(0)
+    snow.columns = [c.replace("_mm", "_cm") for c in snow.columns]
+    lines += ["", "Snowfall per winter, Oct-Apr (cm):", snow.to_string()]
 
-    temp = [c for c in ("ap_temp_mean_c", "om_arch_temp_mean_c", "om_fc_temp_mean_c") if c in df]
-    print("\nMean temperature per winter, Nov-Mar (°C):")
+    temp_cols = [c for c in ("ap_temp_mean_c", "om_arch_temp_mean_c", "om_fc_temp_mean_c") if c in df]
     cold = df[df.index.month.isin([11, 12, 1, 2, 3])]
-    print(cold.groupby("winter")[temp].mean().round(1).to_string())
+    temp = cold.groupby("winter")[temp_cols].mean().round(1)
+    lines += ["", "Mean temperature per winter, Nov-Mar (°C):", temp.to_string()]
+
+    text = "\n".join(lines)
+    print("\n" + text)
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    (REPORT_DIR / f"report_{area}.txt").write_text(text + "\n", encoding="utf-8")
+    snow.to_csv(REPORT_DIR / f"snowfall_per_winter_{area}.csv")
+    temp.to_csv(REPORT_DIR / f"temp_per_winter_{area}.csv")
+    print(f"\nReport saved -> {REPORT_DIR}")
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Merge all sources onto one daily timeline")
-    p.add_argument("--area", default="airport", help="Open-Meteo area key (default: airport)")
+    p = argparse.ArgumentParser(description="Align all sources onto daily timelines (one file per source group)")
+    p.add_argument("--area", help="only this Open-Meteo area (default: every area with raw files)")
+    p.add_argument("--compare", help=f"Open-Meteo area for the report (default: --area, else {DEFAULT_COMPARE})")
     args = p.parse_args()
+    compare = args.compare or args.area or DEFAULT_COMPARE
 
-    blocks = [station_block(), airport_hourly_block(load_daily("ap")["snwd_mm"])]
-    for source in OM_FILES:
-        block = openmeteo_block(source, args.area)
-        if block is not None:
-            blocks.append(block)
+    stations = build_stations()
+    save(stations, OUT_DIR / "daily_stations.csv")
 
-    df = pd.concat(blocks, axis=1, sort=True).sort_index()
-    df = df.loc[START:]
-    df = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq="D"))
-    df.index.name = "date"
-    df["obs_filled"] = df["obs_filled"].astype("boolean").fillna(False).astype(bool)
-    df.insert(0, "winter", df.index.year - (df.index.month < 7))   # Jan 2025 -> winter 2024
+    compare_blocks = []
+    for source, (_, _, out_prefix) in OM_FILES.items():
+        areas = [args.area] if args.area else om_areas(source)
+        for area in areas:
+            block = openmeteo_block(source, area)
+            if block is None:
+                continue
+            save(block, OM_OUT_DIR / area / f"{out_prefix}_{area}.csv")
+            if area == compare:
+                compare_blocks.append(block)
+        if compare not in areas:   # --compare outside --area: read for the report, don't save
+            block = openmeteo_block(source, compare)
+            if block is not None:
+                compare_blocks.append(block)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = OUT_DIR / f"daily_{args.area}.csv"
-    df.round(2).to_csv(out_path)
-    report(df)
-    print(f"\nSaved -> {out_path}")
+    report(stations, compare_blocks, compare)
 
 
 if __name__ == "__main__":

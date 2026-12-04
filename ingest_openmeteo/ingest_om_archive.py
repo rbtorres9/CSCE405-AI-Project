@@ -3,8 +3,9 @@ Module 2a — Open-Meteo Historical Weather API (reanalysis archive).
 
 Training inputs for the correction model. Output: data/raw/openmeteo/archive/archive_<area>_hourly.csv
 
-  python ingest_om_archive.py                      # every saved area, 2000 -> ~6 days ago
-  python ingest_om_archive.py --areas uaa_library --start-year 2020
+  python ingest_openmeteo/ingest_om_archive.py                      # every saved area, 2000 -> ~6 days ago
+  python ingest_openmeteo/ingest_om_archive.py --areas uaa_library --start-year 2020
+
 """
 from datetime import date, timedelta
 

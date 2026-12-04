@@ -1,10 +1,10 @@
 """
 Module 2b — Open-Meteo Historical Forecast API (stitched short-range model runs).
 
-Matches the archive from winter 2022 on (see README "Open-Meteo" findings); kept for comparison.
+Matches the archive every day from 2017 on at the station points (CHANGELOG_2026-12-03); kept for comparison.
 Output: data/raw/openmeteo/historical_forecast/historical_forecast_<area>_hourly.csv
 
-  python ingest_om_hist_forecast.py                # every saved area, 2000 -> yesterday
+  python ingest_openmeteo/ingest_om_hist_forecast.py                # every saved area, 2000 -> yesterday
 """
 from datetime import date, timedelta
 

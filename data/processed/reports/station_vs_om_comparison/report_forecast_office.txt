@@ -1,0 +1,73 @@
+Stations vs Open-Meteo area: forecast_office
+Range: 2015-01-01 -> 2026-11-24 (4346 days)
+
+Coverage % per column:
+obs_snwd_mm               99.8
+obs_snow_mm               99.8
+obs_prcp_mm               99.8
+obs_tmax_c                99.8
+obs_tmin_c                99.8
+obs_snwd_swe_mm           59.2
+cc_snwd_mm                88.9
+cc_snow_mm                88.9
+cc_prcp_mm                89.0
+cc_snow_swe_mm            88.0
+ap_temp_mean_c           100.0
+ap_temp_min_c            100.0
+ap_temp_max_c            100.0
+ap_prcp_mm                93.7
+ap_snow_hours            100.0
+ap_snow_intensity_max    100.0
+ap_freezing_hours        100.0
+ap_hours_reported        100.0
+ap_snwd_mm                39.9
+ap_snwd_readings         100.0
+ap_snwd_removed          100.0
+om_arch_snowfall_mm       99.9
+om_arch_prcp_mm           99.9
+om_arch_rain_mm           99.9
+om_arch_temp_mean_c       99.9
+om_arch_temp_min_c        99.9
+om_arch_temp_max_c        99.9
+om_arch_snow_hours        99.9
+om_fc_snowfall_mm         83.2
+om_fc_prcp_mm             83.2
+om_fc_rain_mm             83.2
+om_fc_temp_mean_c         83.2
+om_fc_temp_min_c          83.2
+om_fc_temp_max_c          83.2
+om_fc_snow_hours          83.2
+
+Snowfall per winter, Oct-Apr (cm):
+        obs_snow_cm  cc_snow_cm  om_arch_snowfall_cm  om_fc_snowfall_cm
+winter                                                                 
+2014           30.0         NaN                 90.0                NaN
+2015           90.0        75.0                285.0                NaN
+2016          210.0       184.0                137.0               80.0
+2017          150.0       135.0                120.0              120.0
+2018          165.0       142.0                136.0              136.0
+2019          225.0       195.0                166.0              166.0
+2020          178.0       136.0                202.0              202.0
+2021          227.0       226.0                197.0              197.0
+2022          265.0       267.0                214.0              214.0
+2023          336.0       307.0                232.0              232.0
+2024          157.0       138.0                135.0              135.0
+2025          193.0       162.0                128.0              128.0
+2026           16.0        18.0                 25.0               25.0
+
+Mean temperature per winter, Nov-Mar (°C):
+        ap_temp_mean_c  om_arch_temp_mean_c  om_fc_temp_mean_c
+winter                                                        
+2014              -3.8                 -4.6                NaN
+2015              -2.6                 -2.7                NaN
+2016              -7.2                 -7.3               -8.3
+2017              -4.7                 -5.6               -5.6
+2018              -2.9                 -4.0               -4.0
+2019              -5.6                 -6.7               -6.7
+2020              -6.3                 -6.3               -6.3
+2021              -5.0                 -5.7               -5.7
+2022              -5.6                 -5.6               -5.6
+2023              -5.4                 -5.0               -5.0
+2024              -3.4                 -2.5               -2.5
+2025              -8.4                 -7.5               -7.5
+2026              -1.7                  0.3               -0.5

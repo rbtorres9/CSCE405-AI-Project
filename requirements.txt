@@ -1,4 +1,4 @@
 requests>=2.28
-pandas>=2.0
+pandas>=2.2
 matplotlib>=3.5
 scikit-learn>=1.4

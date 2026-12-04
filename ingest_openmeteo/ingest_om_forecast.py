@@ -4,8 +4,8 @@ Module 2c — Open-Meteo Forecast API (live forecast, used at prediction time).
 One request per area; each run overwrites the previous file.
 Output: data/raw/openmeteo/live_forecast/live_forecast_<area>_hourly.csv
 
-  python ingest_om_forecast.py                     # 7 days ahead + 1 day back
-  python ingest_om_forecast.py --forecast-days 3 --past-days 2
+  python ingest_openmeteo/ingest_om_forecast.py                     # 7 days ahead + 1 day back
+  python ingest_openmeteo/ingest_om_forecast.py --forecast-days 3 --past-days 2
 """
 from datetime import datetime, timezone
 
