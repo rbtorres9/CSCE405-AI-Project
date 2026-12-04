@@ -7,12 +7,12 @@ Run every script from the project root (the folder holding README.md).
 ---
 
 ## Project scope (latest)
-**Idea:** Predict daily snow-depth gain in Anchorage (down to a yard) to drive shovel.
+**Idea:** Predict daily snowfall and snow depth in Anchorage (down to a yard) to drive shovel advisories.
 Model only, no end-user app.
 
 **Approach:** Station records are the ground truth for past days. Open-Meteo weather is the only input
 that exists for future days and any coordinate. A learned correction model turns Open-Meteo weather
-into expected depth gain, and a Kalman filter tracks depth over time.
+into expected station snowfall, and a Kalman filter turns snowfall into depth over time.
 
 **Building blocks:** `data/DATA_SOURCES.md` (what each source offers vs what are fetched),
 `data/source_docs/` (GHCN-Daily, GHCNh and Open-Meteo reference PDFs), `requirements.txt`
@@ -162,10 +162,9 @@ midnight hour counts toward the right day. Source field names map to unit-suffix
 **Approach:**
 - Join `daily_stations.csv` with one area's Open-Meteo file on `date`. Drop the first and last
   Open-Meteo day (partial hours).
-- **Target `y_gain_mm`** = today's station depth − yesterday's (changed from the earlier snowfall target).
-- **Features:** Open-Meteo snowfall / precip / rain / snow water / rain share, temperatures, snow hours,
-  previous and next day's snowfall and temperature, season sin/cos, and `snwd_start_mm`
-  (yesterday's depth; at prediction time it comes from the Kalman state).
+- **Target `y_snow_mm`** = station snowfall that day. (It was daily depth change for a while; see Checkpoint 12.)
+- **Features (Open-Meteo only):** snowfall / precip / rain / snow water / rain share, temperatures, snow hours,
+  previous and next day's snowfall and temperature, season sin/cos.
 - **`event_id`:** consecutive station snowfall days, allowing 1 dry day inside a storm.
 - Oct–May, winters ≥ 2016. Split by whole winters so no storm is cut:
   train 2016–21 · val 2022–23 · test 2024–25 · other (current winter).
@@ -182,13 +181,15 @@ other areas, prediction only). Exports `TARGET`, `FEATURES`, `SPLITS` and `load_
 ## Checkpoint 10 — One scoreboard and the bar to beat
 **Idea:** Every model is judged the same way, against simple baselines.
 
-**Approach:** Two headline metrics plus an alert score:
+**Approach:** Two headline metrics plus an alert score and dry-day checks:
 - daily MAE / bias on event days
 - event-total MAE / bias
 - 5 cm alert per event: hits, misses, false alarms, POD, FAR
+- dry days (outside every event): MAE and days predicted ≥ 1 cm, plus bias over all usable days
 
-Baselines: `zero`, `om_raw` (Open-Meteo snowfall as gain), `om_scaled` (k fit on train).
-**Result:** `om_raw` is the best baseline (test: daily MAE 33.6 mm, event MAE 50.1 mm, POD 0.69, FAR 0.25).
+Baselines: `zero`, `om_raw` (Open-Meteo snowfall as station snowfall), `om_scaled` (k = 1.108, fit on train).
+**Result:** `om_scaled` is the strongest baseline on test (daily MAE 26.2 mm, event MAE 54.7 mm);
+`om_raw` 27.5 / 58.5. Both predict ≥ 1 cm on 20–25 of 407 dry test days.
 **Building blocks:** `evaluate.py` (shared scoring), `baselines.py` → `data/processed/reports/baselines/`
 
 ---
@@ -196,31 +197,59 @@ Baselines: `zero`, `om_raw` (Open-Meteo snowfall as gain), `om_scaled` (k fit on
 ## Checkpoint 11 — Snowfall correction model
 **Idea:** Fix Open-Meteo's false alarms first, then its amounts.
 
-**Approach:** Two parts, fit on usable train rows: a classifier for "does depth rise today?" and a
-regressor for "how much?" (fit on rise days only). Prediction = P(rise) × amount (never negative).
+**Approach:** Two parts, fit on usable train rows: a classifier for "does it snow today?" and a
+regressor for "how much?" (fit on snow days only). Prediction = P(snow) × amount (never negative).
 Two families: `simple` (logistic + ridge) and `gbm` (HistGradientBoosting). Settings are grid-searched
-on val (daily + event MAE); test is reported alongside.
+on val (daily + event MAE); the grids were widened once because the first winners sat at their edges.
 
 **Current result:**
 
-| Model | Val daily / event MAE | Test daily / event MAE |
-|---|---|---|
-| om_raw | 31.9 / 44.9 | 33.6 / 50.1 |
-| simple (C=10, α=100) | 30.5 / 42.3 | 32.3 / 53.6 |
-| gbm (lr 0.03, depth 2, leaf 3) | 30.3 / 37.9 | 32.5 / 51.5 |
+| Model | Val daily / event MAE | Test daily / event MAE | Test dry-day false days |
+|---|---|---|---|
+| om_raw | 27.5 / 66.6 | 27.5 / 58.5 | 20 |
+| om_scaled | 26.8 / 60.2 | 26.2 / 54.7 | 25 |
+| simple (C 0.1, α 0.1) | 26.4 / 58.9 | 23.9 / 52.6 | 8 |
+| **gbm (lr 0.2, depth 3, leaf 5)** | **25.6 / 55.6** | **22.6 / 45.6** | 11 |
 
-Daily error improves slightly. Event totals beat the baseline on val but not yet on test.
+`gbm` is chosen on val and carried forward. On test it cuts error vs `om_raw` by ~18% daily and ~22% per
+event, and both models roughly halve dry-day false snow days. `gbm` overfits the training winters
+(train daily MAE 2.8 mm), but val still prefers it.
 
 **Building block:** `correction_model.py` →
 - `data/processed/reports/correction/` (metrics, events, settings)
-- `data/processed/predictions/correction_{simple,gbm}.csv` (input to the Kalman filter)
+- `data/processed/predictions/correction_{simple,gbm}.csv` (snowfall input to the Kalman filter)
 
 ---
 
-## Checkpoint 12 — Next (not built yet)
+## Checkpoint 12 — Target: snowfall, not depth change
+**Idea:** The shovel advisory is about new snow on a cleared surface, not total pack depth.
+
+**Approach:** Switch the correction model's target from daily depth change to station snowfall, and leave
+depth to the Kalman filter.
+- A snow board is cleared after each reading, like a shoveled driveway, so station snowfall measures what
+  you'd shovel. Depth change = new snow − settling of the old pack, which a cleared driveway doesn't have.
+- With a depth target, half the train snow days (136 of 268, mostly ≤ 25 mm) showed no depth rise because
+  of inch rounding and settling. Snowfall gives the classifier twice as many positive days.
+- Depth gain on snow days is already net of settling, so feeding it to a filter that also subtracts settling
+  would double count. With snowfall, the filter applies the ~0.84 factor and settling once.
+- `snwd_start_mm` was dropped: pack depth doesn't drive snowfall, and the feature tied the model to the
+  Kalman state at prediction time. The features are Open-Meteo only again.
+- Station depth on undisturbed ground isn't affected by shoveling (0 depth rises without snowfall in the
+  usable train days), but yard measurements must come from an undisturbed spot.
+
+**Key decision:** target `y_snow_mm`; 5 cm alert on event snowfall totals; dry-day metrics added to
+`evaluate.py` so false snow days are visible.
+
+**Building blocks:** `build_features.py` (`TARGET`, `FEATURES`), `correction_model.py` (`p_snow`),
+`evaluate.py` (dry-day metrics), `changelogs/CHANGELOG_2026-12-03_snowfall_target.md`
+
+---
+
+## Checkpoint 13 — Next (not built yet)
 - `kf_params.py`: fit the snow-to-depth factor (~0.84), melt (~4 mm/°C above 0) and settling (~6 mm/day)
   on train winters, plus starting Q and R
-- `kalman_daily.py`: standard Kalman filter on daily depth, first with station snowfall, then with the correction model
+- `kalman_daily.py`: standard Kalman filter on daily depth, first with station snowfall, then with the
+  correction model's snowfall (× the snow-to-depth factor)
 - Unscented Kalman filter (depth + settling rate) as a comparison
 - Open-Meteo Previous Runs API for true 1–3 day lead-time accuracy
 - Shovel-window advisory (5 cm threshold), evaluated on CoCoRaHS, held-out winters, and manual yard spot checks
@@ -236,6 +265,8 @@ Daily error improves slightly. Event totals beat the baseline on val but not yet
 | Open-Meteo snow depth | Biased, unreliable |
 | `data/manually_obtained/` | No script read it |
 | `daily_<area>.csv` | Split per source group (12-03) |
+| Depth-change target (`y_gain_mm`) | Didn't match the shovel question; double-counted settling in the filter (12-03) |
+| `snwd_start_mm` feature | Pack depth doesn't drive snowfall (12-03) |
 
 ---
 

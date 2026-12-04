@@ -1,11 +1,11 @@
 """
-Build the daily modeling table for the snow-depth-increase model.
+Build the daily modeling table for the snowfall correction model.
 
 Reads data/processed/daily_stations.csv joined with
 data/processed/om/<area>/daily_om_forecast_<area>.csv and writes data/processed/features.csv
 (default area) or data/processed/features_<area>.csv (other areas),
 one row per snow-season day (Oct-May):
-  - target: that day's station snow-depth change (today's depth minus yesterday's)
+  - target: that day's station snowfall (obs_snow_mm, snow-board measurement)
   - features: Open-Meteo historical forecast for the day and its neighbours
   - event_id: the snowfall event the day belongs to (<NA> outside events),
     used to score snowfall days and per-event totals
@@ -43,13 +43,12 @@ SPLITS = {                    # whole winters, so no storm is split across sets
     "test": range(2024, 2026),           # winters 2024-2025
 }
 
-TARGET = "y_gain_mm"
+TARGET = "y_snow_mm"
 FEATURES = [
     "om_snowfall_mm", "om_prcp_mm", "om_rain_mm", "om_swe_mm", "om_rain_frac",
     "om_temp_mean_c", "om_temp_min_c", "om_temp_max_c", "om_temp_range_c",
     "om_snow_hours",
     "om_snowfall_prev_mm", "om_snowfall_next_mm", "om_temp_mean_prev_c",
-    "snwd_start_mm",
     "season_sin", "season_cos",
 ]
 # Kept for testing only. obs_snow_mm / obs_tmax_c feed the Kalman validation run, not the model.
@@ -87,7 +86,7 @@ def mark_events(daily: pd.DataFrame) -> pd.Series:
 def add_features(df: pd.DataFrame) -> pd.DataFrame:
     """Target and model inputs. Computed on the full daily table so shifts see real neighbours."""
     out = df.copy()
-    out[TARGET] = out["obs_snwd_mm"] - out["obs_snwd_mm"].shift(1)
+    out[TARGET] = out["obs_snow_mm"]   # station snowfall that day (mm)
 
     out["om_swe_mm"] = (out["om_prcp_mm"] - out["om_rain_mm"]).clip(lower=0)
     out["om_rain_frac"] = (out["om_rain_mm"] / out["om_prcp_mm"]).where(out["om_prcp_mm"] > 0, 0.0)
@@ -97,8 +96,6 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     out["om_snowfall_prev_mm"] = out["om_snowfall_mm"].shift(1)
     out["om_snowfall_next_mm"] = out["om_snowfall_mm"].shift(-1)
     out["om_temp_mean_prev_c"] = out["om_temp_mean_c"].shift(1)
-
-    out["snwd_start_mm"] = out["obs_snwd_mm"].shift(1)   # depth at the start of the day (yesterday's reading)
 
     angle = 2 * np.pi * out.index.day_of_year / 365.25
     out["season_sin"] = np.sin(angle)
@@ -146,7 +143,7 @@ def summary(df: pd.DataFrame) -> str:
         "rows": g.size(),
         "usable": g["usable"].sum(),
         "events": g["event_id"].nunique(),
-        "gain_days": g[TARGET].apply(lambda y: int((y > 0).sum())),
+        "snow_days": g[TARGET].apply(lambda y: int((y > 0).sum())),
     })
     return t.to_string()
 

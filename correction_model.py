@@ -1,10 +1,10 @@
 """
-Snowfall correction model: Open-Meteo inputs -> daily snow-depth gain at the station.
+Snowfall correction model: Open-Meteo inputs -> daily snowfall at the station (snow board).
 
 Two parts, fit on usable train rows:
-  1. classifier: does the depth rise today? (y_gain_mm > 0)      -> p_rise
-  2. regressor:  how much, on days it rises (fit on rise days only) -> amount_mm
-  prediction = p_rise x amount_mm   (expected gain, never negative)
+  1. classifier: does it snow today? (y_snow_mm > 0)                 -> p_snow
+  2. regressor:  how much, on days it snows (fit on snow days only)  -> amount_mm
+  prediction = p_snow x amount_mm   (expected snowfall, never negative)
 
 Model families (settings chosen on val, test scored once at the end):
   simple   logistic regression + ridge linear regression (standardised inputs)
@@ -47,9 +47,11 @@ def gbm_parts(learning_rate: float, max_depth: int, min_samples_leaf: int):
     return HistGradientBoostingClassifier(**common), HistGradientBoostingRegressor(**common)
 
 
+# Changed: widened grids (best settings were at the edges)
 FAMILIES = {
-    "simple": (simple_parts, {"C": [0.01, 0.1, 1, 10], "alpha": [1, 10, 100, 300, 1000]}),
-    "gbm": (gbm_parts, {"learning_rate": [0.01, 0.03, 0.1], "max_depth": [1, 2, 3], "min_samples_leaf": [3, 5, 10, 20]}),
+    "simple": (simple_parts, {"C": [0.01, 0.1, 1, 10], "alpha": [0.01, 0.1, 1, 10, 100]}),
+    "gbm": (gbm_parts, {"learning_rate": [0.03, 0.1, 0.2], "max_depth": [2, 3, 4],
+                        "min_samples_leaf": [5, 10, 20, 40]}),
 }
 
 
@@ -57,22 +59,23 @@ FAMILIES = {
 def fit(parts, train: pd.DataFrame):
     clf, reg = parts
     t = train[train["usable"]]
-    rise = t[TARGET] > 0
-    clf.fit(t[FEATURES], rise)
-    reg.fit(t.loc[rise, FEATURES], t.loc[rise, TARGET])
+    snow = t[TARGET] > 0
+    clf.fit(t[FEATURES], snow)
+    reg.fit(t.loc[snow, FEATURES], t.loc[snow, TARGET])
     return clf, reg
 
 
 def predict(parts, df: pd.DataFrame) -> pd.DataFrame:
-    """p_rise, amount_mm and pred_mm for every row with complete features (blank otherwise)."""
+    """p_snow, amount_mm and pred_mm for every row with complete features (blank otherwise)."""
     clf, reg = parts
-    out = pd.DataFrame(index=df.index, columns=["p_rise", "amount_mm", "pred_mm"], dtype=float)
+    out = pd.DataFrame(index=df.index, columns=["p_snow", "amount_mm", "pred_mm"], dtype=float)
     ok = df[FEATURES].notna().all(axis=1)
     X = df.loc[ok, FEATURES]
-    out.loc[ok, "p_rise"] = clf.predict_proba(X)[:, 1]
+    out.loc[ok, "p_snow"] = clf.predict_proba(X)[:, 1]
     out.loc[ok, "amount_mm"] = reg.predict(X).clip(min=0)
-    out["pred_mm"] = out["p_rise"] * out["amount_mm"]
+    out["pred_mm"] = out["p_snow"] * out["amount_mm"]
     return out
+
 
 
 # --- Settings search on val ---

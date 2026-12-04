@@ -1,8 +1,8 @@
 """
-Baselines for the daily snow-depth change. Every later model has to beat these.
+Baselines for daily station snowfall. Every later model has to beat these.
 
-  zero       predicts no change every day
-  om_raw     Open-Meteo snowfall taken as depth gain (om_snowfall_mm)
+  zero       predicts no snowfall every day
+  om_raw     Open-Meteo snowfall taken as station snowfall (om_snowfall_mm)
   om_scaled  k x om_snowfall_mm, with k fit on the train winters (least squares through 0)
 
 Scored with evaluate.py (daily and per-event MAE, bias, 5 cm alert) on train, val and test.
@@ -21,7 +21,7 @@ REPORT_DIR = Path("data/processed/reports/baselines")
 
 
 def fit_k(train: pd.DataFrame) -> float:
-    """Least-squares slope through 0 of the depth change on Open-Meteo snowfall (train, usable rows)."""
+    """Least-squares slope through 0 of station snowfall on Open-Meteo snowfall (train, usable rows)."""
     t = train[train["usable"]]
     x, y = t["om_snowfall_mm"], t[TARGET]
     return float((x * y).sum() / (x * x).sum())
@@ -45,7 +45,7 @@ def main() -> None:
 
     show = metrics.astype(float).round(2)
     with pd.option_context("display.width", 200, "display.max_columns", 20):
-        print(f"k (depth gain per mm of Open-Meteo snowfall, fit on train) = {k:.3f}\n")
+        print(f"k (station snowfall per mm of Open-Meteo snowfall, fit on train) = {k:.3f}\n")
         print(show)
     print(f"\nSaved -> {REPORT_DIR}")
 

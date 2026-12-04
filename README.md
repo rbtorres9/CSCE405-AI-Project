@@ -1,12 +1,26 @@
 # Snow Depth Prediction — Anchorage
 
-Model project predicting daily snow-depth gain for **Anchorage, Alaska** (down to a single yard),
+Model project predicting daily snowfall and snow depth for **Anchorage, Alaska** (down to a single yard),
 to drive shovel and road-hazard advisories. Model only, no end-user app.
 
-The planned model is a **Kalman filter** on snow depth, fed by a **learned snowfall-correction model**
-that turns Open-Meteo weather into expected depth gain. This document covers the data pipeline
+The planned model has two parts that work in sequence:
+
+1. **Snowfall-correction model** (built, `correction_model.py`). Open-Meteo weather is the only input that
+   exists for future days and any coordinate, but its own snowfall is unreliable: it shows snow on many dry
+   days, under-counts by about 10%, and uses a fixed 7:1 snow-to-water ratio. The correction model learns from
+   the Forecast Office's snow-board records to turn Open-Meteo weather into **expected station snowfall** for
+   each day: the chance of snow times the amount if it snows.
+2. **Kalman filter on snow depth** (planned, `kf_params.py`, `kalman_daily.py`). It tracks depth on undisturbed
+   ground day by day: yesterday's depth + snowfall × a snowfall-to-depth factor (~0.84) − settling − melt.
+   Station snowfall feeds it for past days and the correction model for future days. Whenever a station depth
+   reading exists, the filter moves its estimate toward it, weighted by how much it trusts each side. The
+   output is depth with an error range that widens for forecast days.
+
+Snowfall drives the shovel advisory (new snow on a cleared surface, 5 cm alert). Depth drives the yard-depth
+and road-hazard side.
+
+This document covers the data pipeline
 (ingest → merge → features), the shared scoring, the baselines and the correction model.
-Session-by-session change history is in `changelogs/`.
 
 ---
 
@@ -329,22 +343,22 @@ Turns the daily files into the table every model reads. Other scripts import `TA
 - **Inputs:** `daily_stations.csv` left-joined with `om/<area>/daily_om_forecast_<area>.csv`
   (`OM = "om_fc"`, renamed to `om_*`). First and last Open-Meteo day dropped (partial).
 - **Rows:** October–May, winters 2016 onward.
-- **Target (`y_gain_mm`):** station snow-depth change, today's `obs_snwd_mm` minus yesterday's.
-- **Features (`FEATURES`):** Open-Meteo snowfall, precipitation, rain, snow water (`om_swe_mm` = precip − rain),
-  rain share, temperature (mean/min/max/range), hours of snow, previous and next day's snowfall, previous
-  day's temperature, `snwd_start_mm` (yesterday's station depth; at prediction time it comes from the
-  Kalman state), and `season_sin` / `season_cos` (position in the calendar year).
+- **Target (`y_snow_mm`):** station snowfall that day (`obs_snow_mm`, snow-board measurement). Switched from
+  daily depth change on 2026-12-03; see `changelogs/CHANGELOG_2026-12-03_snowfall_target.md`.
+- **Features (`FEATURES`, 15 columns, Open-Meteo only):** snowfall, precipitation, rain, snow water
+  (`om_swe_mm` = precip − rain), rain share, temperature (mean/min/max/range), hours of snow, previous and
+  next day's snowfall, previous day's temperature, and `season_sin` / `season_cos` (position in the calendar year).
 - **Events (`event_id`):** consecutive days with station snowfall; up to `MAX_GAP_DAYS = 1` dry day inside
   keeps the event going. Used for per-event scoring.
 - **Kept for testing only (never features):** `obs_snwd_mm`, `obs_snow_mm`, `obs_tmax_c`, `obs_filled`,
   `cc_snwd_mm`, `cc_snow_mm`.
 - **Split by whole winters**, so no storm is divided between sets:
 
-| Split | Winters | Rows | Usable | Events | Depth-gain days | Total depth gain |
+| Split | Winters | Rows | Usable | Events | Snow days | Total snowfall |
 |---|---|---|---|---|---|---|
-| `train` | 2016–2021 | 1,459 | 1,367 | 117 | 141 | 874 cm |
-| `val` | 2022–2023 | 487 | 487 | 42 | 65 | 454 cm |
-| `test` | 2024–2025 | 486 | 486 | 32 | 33 | 274 cm |
+| `train` | 2016–2021 | 1,459 | 1,367 | 117 | 283 | 1,155 cm |
+| `val` | 2022–2023 | 487 | 487 | 42 | 118 | 607 cm |
+| `test` | 2024–2025 | 486 | 486 | 32 | 72 | 349 cm |
 | `other` | current winter | — | — | — | — | — |
 
 - `usable` = target and every feature present. Most unusable train rows are Oct–Dec 2016, before the
@@ -365,16 +379,22 @@ python build_features.py --area uaa_ecb   # Open-Meteo inputs at another area (p
 
 | Metric | Meaning |
 |---|---|
-| `daily_mae_mm`, `daily_bias_mm` | Daily depth change error on event days |
-| `event_mae_mm`, `event_bias_mm` | Error of each event's total depth change |
+| `daily_mae_mm`, `daily_bias_mm` | Daily snowfall error on event days |
+| `event_mae_mm`, `event_bias_mm` | Error of each event's total snowfall |
 | `alert_hits / misses / false`, `alert_pod`, `alert_far` | 5 cm alert (`ALERT_MM = 50`) on event totals |
+| `dry_days`, `dry_mae_mm` | Usable days outside every event (no station snow) and the error there |
+| `dry_false_days` | Dry days predicted ≥ 1 cm (`DRY_SNOW_MM = 10`) |
+| `all_bias_mm` | Bias over every usable day |
+
+Event-day bias is always negative for an expected-value prediction, because event days are picked by the
+station having seen snow. Use `all_bias_mm` for the overall under- or over-count.
 
 `baselines.py` scores three baselines on train, val and test:
 
 | Baseline | Prediction |
 |---|---|
-| `zero` | No change every day |
-| `om_raw` | Open-Meteo snowfall taken as depth gain |
+| `zero` | No snowfall every day |
+| `om_raw` | Open-Meteo snowfall taken as station snowfall |
 | `om_scaled` | k × Open-Meteo snowfall, k fit on train (least squares through 0) |
 
 ```bash
@@ -387,26 +407,27 @@ python baselines.py
 
 ### Module 8 — `correction_model.py` (snowfall correction)
 
-Open-Meteo inputs → expected daily depth gain at the station. Two parts, fit on usable train rows:
+Open-Meteo inputs → expected daily station snowfall. Two parts, fit on usable train rows:
 
-1. **Classifier:** does depth rise today? (`y_gain_mm > 0`) → `p_rise`
-2. **Regressor:** how much, fit on rise days only → `amount_mm` (clipped at 0)
+1. **Classifier:** does it snow today? (`y_snow_mm > 0`) → `p_snow`
+2. **Regressor:** how much, fit on snow days only → `amount_mm` (clipped at 0)
 
-Prediction `pred_mm = p_rise × amount_mm`.
+Prediction `pred_mm = p_snow × amount_mm`.
 
-| Family | Parts | Settings grid |
-|---|---|---|
-| `simple` | logistic regression + ridge (standardized inputs) | `C`, `alpha` |
-| `gbm` | HistGradientBoosting classifier + regressor | `learning_rate`, `max_depth`, `min_samples_leaf` |
+| Family | Parts | Settings grid | Chosen on val |
+|---|---|---|---|
+| `simple` | logistic regression + ridge (standardized inputs) | `C` 0.01–10, `alpha` 0.01–100 | `C` 0.1, `alpha` 0.1 |
+| `gbm` | HistGradientBoosting classifier + regressor | `learning_rate` 0.03–0.2, `max_depth` 2–4, `min_samples_leaf` 5–40 | lr 0.2, depth 3, leaf 5 |
 
 Settings are chosen on val (daily MAE + event MAE); train, val and test are all reported next to `om_raw`.
+`gbm` has the best val score and is the model carried forward.
 
 ```bash
 python correction_model.py
 ```
 
 **Output:** `data/processed/reports/correction/metrics.csv`, `events.csv`, `settings.csv`, and
-`data/processed/predictions/correction_<family>.csv` (`p_rise`, `amount_mm`, `pred_mm`; input to the Kalman filter)
+`data/processed/predictions/correction_<family>.csv` (`p_snow`, `amount_mm`, `pred_mm`; snowfall input to the Kalman filter)
 
 ---
 
@@ -563,13 +584,12 @@ Prefix `om_arch_` (archive) or `om_fc_` (historical forecast):
 | `date`, `winter` | — | |
 | `split` | — | `train` / `val` / `test` / `other` |
 | `usable` | bool | target and all features present |
-| `y_gain_mm` | mm | **target**: daily station depth change |
+| `y_snow_mm` | mm | **target**: station snowfall that day |
 | `om_snowfall_mm`, `om_prcp_mm`, `om_rain_mm`, `om_swe_mm` | mm | features |
 | `om_rain_frac` | 0–1 | rain share of the day's precipitation |
 | `om_temp_mean_c`, `om_temp_min_c`, `om_temp_max_c`, `om_temp_range_c` | °C | features |
 | `om_snow_hours` | hours | feature |
 | `om_snowfall_prev_mm`, `om_snowfall_next_mm`, `om_temp_mean_prev_c` | mm / °C | neighbouring-day features |
-| `snwd_start_mm` | mm | feature: depth at the start of the day |
 | `season_sin`, `season_cos` | −1 to 1 | position in the calendar year |
 | `event_id` | — | snowfall event number, blank outside events |
 | `obs_snwd_mm`, `obs_snow_mm`, `obs_tmax_c`, `obs_filled` | mm / °C / bool | testing and Kalman validation only |
@@ -580,10 +600,10 @@ Prefix `om_arch_` (archive) or `om_fc_` (historical forecast):
 | Columns | Notes |
 |---|---|
 | `date` | |
-| `p_rise` | probability that depth rises |
-| `amount_mm` | predicted gain if it rises |
-| `pred_mm` | `p_rise × amount_mm` |
-| `split`, `event_id`, `y_gain_mm` | for scoring |
+| `p_snow` | probability that it snows |
+| `amount_mm` | predicted snowfall if it snows |
+| `pred_mm` | `p_snow × amount_mm` (expected snowfall) |
+| `split`, `event_id`, `y_snow_mm` | for scoring |
 
 ---
 
@@ -617,31 +637,34 @@ Prefix `om_arch_` (archive) or `om_fc_` (historical forecast):
 | Finding | Evidence | Decision |
 |---|---|---|
 | Snow depth is unusable | Archive bias +0 to +43 cm by winter; near zero all of 2025–26; a fixed rescale barely helps (25.8 → 24.9 cm) | Excluded in `merge_daily.py`; evaluation baseline only |
-| Historical forecast = archive at the station points **from 2017** | `forecast_office`: snowfall, precip, temperature and snow hours identical on 100% of days 2017–2025 | Interchangeable; `om_fc` is the current input, the archive adds winters 2015–2016 |
 | The three station points share one grid cell | Archive identical; forecast files byte-identical | One Open-Meteo point covers all three stations |
 | UAA points get different data | Different raw files | Per-area files still needed for farther points |
 | Historical forecast = archive at the station points **from 2017** | `forecast_office`: snowfall, precip, temperature and snow hours identical on 100% of days 2017–2025 | Interchangeable from 2017; `om_fc` chosen as the model input |
-| Open-Meteo under-counts snowfall | ~80% of station per winter on average (2016–2025) | Correction-model target |
+| Open-Meteo under-counts snowfall | ~80% of station per winter on average (2016–2025); best-fit scale on train k = 1.108 | Correction-model target |
 | Snowfall is a fixed 7:1 conversion of frozen precip | Ratio exactly 7.0 on most snow days | Snowfall adds little beyond precip − rain (`om_swe_mm`) |
-| Open-Meteo shows snowfall on many days with none | False alarms on 18–22% of days; missed snow ~1% | Correction model in two parts: does it rise, then how much |
+| Open-Meteo shows snowfall on many days with none | False alarms on 18–22% of days; missed snow ~1% | Correction model in two parts: does it snow, then how much |
 | Winter temperature within ~1 °C of the airport | Nov–Mar means, every winter | Usable as-is |
 | Models over-count snowing hours | ~670/yr vs ~430/yr observed | Correction-model input, not truth |
 | Models never produce freezing-rain codes | 0 hours in all pulls | Freezing-precip flag comes **only** from GHCNh airport |
 | Model grid elevations are fine | UAA point 47 m, airport 32 m | No elevation correction |
 | Archive / historical forecast are short-range model output | Open-Meteo method | Forecasts 1–3 days ahead will be less accurate than training suggests; note in evaluation |
 
-### Model results so far (target: daily depth gain)
+### Model results so far (target: daily station snowfall)
 
-| Model | Val daily / event MAE (mm) | Test daily / event MAE (mm) | Test alert POD / FAR |
-|---|---|---|---|
-| `zero` | 41.8 / 84.0 | 42.1 / 75.4 | 0.00 / — |
-| `om_raw` (best baseline) | 31.9 / 44.9 | 33.6 / 50.1 | 0.69 / 0.25 |
-| `om_scaled` | 32.4 / 47.0 | 34.8 / 52.7 | 0.69 / 0.18 |
-| `simple` (C = 10, α = 100) | 30.5 / 42.3 | 32.3 / 53.6 | 0.77 / 0.23 |
-| `gbm` (lr 0.03, depth 2, leaf 3) | 30.3 / 37.9 | 32.5 / 51.5 | 0.77 / 0.17 |
+| Model | Val daily / event MAE (mm) | Test daily / event MAE (mm) | Test hits / misses / false | Test dry-day MAE / false days |
+|---|---|---|---|---|
+| `zero` | 45.3 / 144.5 | 44.2 / 109.2 | 0 / 12 / 0 | 0.00 / 0 |
+| `om_raw` | 27.5 / 66.6 | 27.5 / 58.5 | 10 / 2 / 2 | 1.61 / 20 |
+| `om_scaled` (k = 1.108) | 26.8 / 60.2 | 26.2 / 54.7 | 10 / 2 / 3 | 1.78 / 25 |
+| `simple` (C 0.1, α 0.1) | 26.4 / 58.9 | 23.9 / 52.6 | 11 / 1 / 2 | 0.92 / 8 |
+| **`gbm`** (lr 0.2, depth 3, leaf 5) | **25.6 / 55.6** | **22.6 / 45.6** | 11 / 1 / 1 | 0.88 / 11 |
 
-- Scaling Open-Meteo snowfall doesn't help: the error is which days get snow, not the overall amount.
-- The correction models improve daily error and alert hits, but event totals don't beat `om_raw` on test yet.
+- `gbm` is chosen by val. On test it cuts error vs `om_raw` by ~18% daily and ~22% per event.
+- Both models roughly halve dry-day false snow days compared with the baselines.
+- Alert differences between models are one event (12 test events reach 5 cm); don't read much into them.
+- Over all usable test days the remaining bias is small (`gbm` −1.2 mm/day, `om_raw` −1.8 mm/day).
+- `gbm` overfits the training winters (train daily MAE 2.8 mm, POD 1.00); val still prefers it.
+- Depth-gain results from before 2026-12-03 measured a different target and aren't comparable.
 
 ### Starting values for the Kalman filter (from the raw data)
 
@@ -651,14 +674,17 @@ on cold days; station snow-to-water ratio ≈ 13.7:1.
 ### Modeling decisions so far
 
 - **Training data:** winters 2016 onward, Open-Meteo historical forecast at `forecast_office`, station ground truth.
-- **Target:** daily station snow-depth change (`y_gain_mm`).
-- **`snwd_start_mm`:** yesterday's station depth in training; the Kalman state at prediction time.
+- **Target:** daily station snowfall (`y_snow_mm`). A snow board is cleared after each reading, like a
+  shoveled surface, so snowfall answers "how much will I shovel". Total depth is the Kalman filter's job.
+- **Features:** Open-Meteo only (`snwd_start_mm` removed with the target switch).
 - **Split:** by whole winters. Train 2016–2021, validate 2022–2023, test 2024–2025.
 - **Testing:** CoCoRaHS AK-AB-52 held out, and whole winters held out.
 - **Yard predictions:** station-based estimates with Open-Meteo inputs at the yard's coordinates and ~5 cm
   uncertainty. No yard observations go into the model.
 - **Manual yard measurements:** spot check of final predictions only (the model can't learn a yard offset).
-- **Correction model:** two parts (does depth rise; how much). Its output becomes the filter's input and feeds `Q`.
+- **Correction model:** two parts (does it snow; how much), `gbm` chosen. Its output, × the snowfall-to-depth
+  factor (~0.84), becomes the filter's new-snow input and feeds `Q`.
+- **5 cm alert:** on predicted event snowfall totals ("about 5 cm to shovel").
 - **Filters:** a standard Kalman filter on depth first, then an unscented Kalman filter (depth + settling rate)
   as a comparison.
 - **Settings:** 5 cm alert threshold; wind excluded for now; manual measurements up to ~24 cm.
@@ -698,9 +724,10 @@ on cold days; station snow-to-water ratio ≈ 13.7:1.
 - [x] ~~Module 3 — CoCoRaHS ingest~~ → covered by Module 1
 - [x] ~~Module 4 — Manual yard log as model input~~ → post-result spot checks only
 - [x] Module 5 — Daily timelines, one file per source group and area, saved comparison report
-- [x] Module 6 — Modeling table (depth-gain target, events, whole-winter splits)
-- [x] Module 7 — Shared scoring and baselines
-- [x] Module 8 — Two-part correction model (`simple`, `gbm`)
+- [x] Module 6 — Modeling table (snowfall target, events, whole-winter splits)
+- [x] Module 7 — Shared scoring and baselines (incl. dry-day metrics)
+- [x] Module 8 — Two-part correction model (`simple`, `gbm`); `gbm` chosen on val
+- [x] Target switched from daily depth change to daily snowfall
 - [x] Open-Meteo input: historical forecast (`om_fc`) chosen
 - [ ] Ignore patterns for private-area data files
 - [ ] `kf_params.py` — fit snow-to-depth factor, melt and settling on train winters; starting `Q` and `R`

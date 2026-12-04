@@ -2,8 +2,8 @@
 Shared scoring for every model (baselines, correction model, Kalman filter).
 
 Two headline metrics, reported side by side:
-  - daily:  MAE of the daily depth change on event days (days inside a snowfall event)
-  - event:  MAE of the total depth change over each event (sum of the daily changes)
+  - daily:  MAE of daily snowfall on event days (days inside a snowfall event)
+  - event:  MAE of total snowfall over each event (sum of the daily values)
 plus bias for both, and the 5 cm alert scored per event (hits, misses, false alarms).
 
 Only usable rows are scored, and an event is scored only if all its days are usable.
@@ -17,10 +17,11 @@ import pandas as pd
 from build_features import TARGET
 
 ALERT_MM = 50   # 5 cm snowfall alert threshold, applied to event totals
+DRY_SNOW_MM = 10   # 1 cm: a dry-day prediction at or above this counts as a false snow day
 
 
 def event_totals(df: pd.DataFrame, pred: pd.Series) -> pd.DataFrame:
-    """One row per event: actual and predicted total depth change. Events with unusable days are dropped."""
+    """One row per event: actual and predicted total snowfall. Events with unusable days are dropped."""
     d = df[df["event_id"].notna()].assign(pred=pred)
     g = d.groupby("event_id")
     t = pd.DataFrame({
@@ -49,6 +50,10 @@ def score(df: pd.DataFrame, pred: pd.Series) -> dict:
     hits = int((actual_alert & pred_alert).sum())
     misses = int((actual_alert & ~pred_alert).sum())
     false_alarms = int((~actual_alert & pred_alert).sum())
+    # dry days (usable days outside every event; the station saw no snow)
+    dry = ~ev_days
+    err_all = p - use[TARGET]
+
 
     return {
         "event_days": int(ev_days.sum()),
@@ -62,6 +67,11 @@ def score(df: pd.DataFrame, pred: pd.Series) -> dict:
         "alert_false": false_alarms,
         "alert_pod": hits / (hits + misses) if hits + misses else np.nan,   # share of 5 cm events caught
         "alert_far": false_alarms / (hits + false_alarms) if hits + false_alarms else np.nan,   # share of alerts that were wrong
+        # dry-day and all-day metrics
+        "dry_days": int(dry.sum()),
+        "dry_mae_mm": err_all[dry].abs().mean(),                  # = mean predicted snowfall on dry days
+        "dry_false_days": int((p[dry] >= DRY_SNOW_MM).sum()),     # dry days predicted >= 1 cm
+        "all_bias_mm": err_all.mean(),                            # bias over every usable day
     }
 
 

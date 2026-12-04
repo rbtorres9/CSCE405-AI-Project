@@ -26,19 +26,19 @@ pipeline that's `SNWD` from GHCN-Daily, saved as `obs_snwd_mm` in `daily_station
 
 **Where it's used**
 
-The same depth series plays four roles, and they need to stay separate:
+The station records play four roles, and they need to stay separate:
 
-1. **In the correction model, as the target.** `y_gain_mm` is today's `obs_snwd_mm` minus yesterday's.
-   The model learns to turn Open-Meteo weather into that daily change. Station snowfall (`SNOW`) is used
-   only to mark snowfall events for scoring.
-2. **In the Kalman filter, as the measurement.** Each day the filter predicts depth from yesterday's
+1. **Station snowfall (`SNOW`, `obs_snow_mm`) is the correction model's target** (`y_snow_mm`). The model
+   learns to turn Open-Meteo weather into the snowfall the station's snow board measured. The same column
+   marks snowfall events for scoring. Depth isn't the model's target (question 10).
+2. **In the Kalman filter, depth is the measurement.** Each day the filter predicts depth from yesterday's
    depth plus new snow, minus settling and melt. It then compares that prediction with the measured
    depth and moves its estimate toward the measurement. How far it moves depends on how much it trusts
    the measurement (measurement noise, R) compared with its own prediction (process noise, Q).
-3. **In tuning, as the reference.** Parameters such as the settling rate and the noise levels are chosen
+3. **In tuning, depth is the reference.** Parameters such as the settling rate and the noise levels are chosen
    so the filter's estimates track measured depth over the training winters.
-4. **In evaluation, as the scorecard.** On the test winters, and at CoCoRaHS and the yard, predicted
-   depth is compared with measured depth. These are days the model never learned from.
+4. **In evaluation, both are the scorecard.** On the test winters, predicted snowfall is compared with
+   station snowfall; at CoCoRaHS and the yard, predicted depth is compared with measured depth. These are days the model never learned from.
 
 **Why "truth" is a bit generous**
 
@@ -136,8 +136,8 @@ can be measured. Using days with at least 2.5 mm of water and 25 mm of snow (162
 - The correction model can learn a temperature-dependent ratio from its features without using
   Open-Meteo's snowfall. The frozen water is now a feature, `om_swe_mm` (= `om_prcp_mm` − `om_rain_mm`),
   alongside the temperature features.
-- Because the model's target is depth change, it learns the full path from water to depth (ratio and
-  compaction together) rather than the ratio alone.
+- The model's target is station snowfall, so it learns the water-to-snow ratio (via `om_swe_mm` and
+  temperature). Compaction of new snow into depth is left to the Kalman filter's snowfall-to-depth factor.
 
 **Caveats**
 
@@ -187,8 +187,8 @@ copy of station readings. Using it would leak the answer into training but not i
 - Keep the raw files and treat depth as something to check, not train on. Two checks worth adding to
   `analyze_raw.py`: snow cover yes/no as a cross-check; and an alarm when a winter's depth stays at 0
   while Open-Meteo's own snowfall adds up to more than ~20 cm (it would have caught 2025–26 automatically).
-- Depth itself should come from the model: the correction model's daily gain plus the filter's settling
-  and melt, corrected by station readings and graded against CoCoRaHS and the yard.
+- Depth itself should come from the model: the correction model's snowfall × the snowfall-to-depth factor,
+  plus the filter's settling and melt, corrected by station readings and graded against CoCoRaHS and the yard.
 
 ---
 
@@ -220,7 +220,7 @@ paired with different outcomes. Distances in `config/`: airport to Forecast Offi
 CoCoRaHS 4.1 km, Forecast Office to CoCoRaHS 2.7 km, and about 9.4–9.7 km from the airport and Forecast
 Office to the two UAA points (7.3–7.5 km from CoCoRaHS).
 
-The correction model trains on the Forecast Office's depth change (airport-filled, and the two are
+The correction model trains on the Forecast Office's snowfall (airport-filled, and the two are
 effectively one record), so the station-to-target distance is 0 in every training row. A feature that
 never changes teaches the model nothing: gradient boosting won't split on it, and a linear model gives it
 no weight. The only independent station, CoCoRaHS, is held out for testing; training on it would remove
@@ -316,13 +316,14 @@ the few measurements you have there.
 | Piece | Past dates | Future dates |
 |---|---|---|
 | Depth (anchor) | Station `SNWD` (Forecast Office, airport-filled) | — (no reading yet) |
-| New snow → depth | Station `SNOW` × ~0.84 (fitted on raw data) | Correction model `pred_mm` (already depth gain) |
+| New snow → depth | Station `SNOW` × ~0.84 (fitted on raw data) | Correction model `pred_mm` (snowfall) × the same factor |
 | Temperature (melt, settling) | Station `TMAX` / `TMIN` | Open-Meteo temperature (fine to use; only its depth is unusable) |
 | Local offset | Yard measurements | Same offset |
 | Independent test | CoCoRaHS AK-AB-52 | — |
 
-The correction model's target is depth change, so its output already includes the snow-to-depth conversion.
-For future dates the filter uses it directly, without applying a ratio or the 0.84 factor again.
+The correction model predicts station snowfall, so past and future dates go through the same conversion:
+snowfall × the fitted snowfall-to-depth factor. Swapping station snowfall for the model's snowfall at step 5
+changes the input, not the filter.
 
 **How the estimate is built**
 
@@ -345,9 +346,6 @@ For future dates the filter uses it directly, without applying a ratio or the 0.
    prediction step runs; the error range widens each day until a new reading pulls it back in. That widening
    range is the honest answer to "how deep will it be on Thursday?".
 
-The filter's depth estimate is also what fills the correction model's `snwd_start_mm` feature at prediction
-time (see question 13).
-
 **How accurate it can get**
 
 The rounding floor is ~±13 mm. Going from station to a point 2.7 km away, using Forecast Office depth directly
@@ -368,8 +366,8 @@ yard and score it with yard measurements.
 2. Add the update step with Forecast Office depth as the measurement; tune R and Q (`kalman_daily.py`).
 3. Run it at CoCoRaHS and compare with the 53 mm baseline.
 4. Add the yard offset and the RTS smoother for past date ranges.
-5. For future dates, swap station snowfall for the correction model's predictions
-   (`data/processed/predictions/correction_<family>.csv`).
+5. For future dates, swap station snowfall for the correction model's snowfall predictions
+   (`data/processed/predictions/correction_gbm.csv`, `pred_mm`).
 
 Steps 1–3 need only GHCN data we already have. Open-Meteo comes in only at step 5, and only through the
 correction model (weather inputs), never its depth.
@@ -378,20 +376,40 @@ correction model (weather inputs), never its depth.
 
 ### The modeling table
 
-#### 10. Why is the target daily depth change and not snowfall?
+#### 10. Why is the target daily snowfall and not depth change?
 
-Depth is what the project predicts and what the shovel advisory is about. Snowfall only becomes depth after
-compaction, and the conversion varies with temperature and snow type (the ratio in question 4, and the ~0.84
-snowfall-to-depth factor). Training directly on depth change lets the correction model learn that whole path
-from Open-Meteo's inputs, and its output plugs straight into the Kalman filter as a depth gain.
+Because the shovel question is about new snow on a cleared surface, and that's what snowfall measures.
+(The target was daily depth change for a while; it was switched back on 2026-12-03.)
 
-Two side effects to keep in mind:
+"Depth" means two different things in this project:
 
-- **The target can be negative** (settling and melt), but the model's prediction never is (P(rise) × amount
-  ≥ 0). On event days when the pack settled, the model is scored against a negative change it can't predict.
-  Settling and melt are the Kalman filter's job, not the correction model's.
-- **The target is lumpy.** Depth is rounded to whole inches, so most days change by 0 or a multiple of
-  25.4 mm. Only 141 days in the train winters (1,459 rows) show a depth gain.
+| Quantity | What it is | Who needs it |
+|---|---|---|
+| Total pack depth | All snow on undisturbed ground, settling over the winter | Kalman state, "how deep is it out there" |
+| New snow since last cleared | What lands on a surface that started at 0 | The shovel decision |
+
+A snow board is cleared after each reading, so station snowfall is in effect a small shoveled driveway.
+Depth change is something else: today's pack − yesterday's pack, i.e. new snow **minus the old pack settling
+underneath**. A cleared driveway has no old pack, so depth gain understates what you'd shovel.
+
+The data shows the gap. In the usable train winters, 268 days had station snowfall but only 132 showed a depth
+rise. The other 136 were mostly light snow (median 8 mm, 86% ≤ 25 mm) that inch rounding and settling hid.
+Every depth-rise day was a snow day.
+
+The switch also helps elsewhere:
+
+- **Cleaner label, more examples.** Snowfall is measured on its own each day; the classifier gets 268
+  positive train days instead of 132.
+- **No double counting in the filter.** Depth gain on a snow day is already net of settling. A filter that
+  adds the model's gain and then subtracts settling would subtract it twice. With snowfall, the filter applies
+  the ~0.84 snowfall-to-depth factor and settling once.
+- **The target is never negative,** so it matches the model's never-negative prediction.
+
+What it costs: the model no longer learns the snow-to-depth conversion. The filter's factor does that
+(fitted in `kf_params.py`), and it can be made temperature-dependent later using the ratio data in question 4.
+
+Shoveling or piling doesn't affect the target: stations measure on undisturbed ground (0 depth rises without
+snowfall in the usable train days). Yard spot checks need an undisturbed spot for the same reason.
 
 ---
 
@@ -403,12 +421,12 @@ on a storm it had already seen, so the test score would look better than real pe
 
 Whole winters keep every storm in one set:
 
-| Split | Winters | Rows | Usable | Events |
-|---|---|---|---|---|
-| `train` | 2016–2021 | 1,459 | 1,367 | 117 |
-| `val` | 2022–2023 | 487 | 487 | 42 |
-| `test` | 2024–2025 | 486 | 486 | 32 |
-| `other` | current winter | — | — | — |
+| Split | Winters | Rows | Usable | Events | Snow days | Total snowfall |
+|---|---|---|---|---|---|---|
+| `train` | 2016–2021 | 1,459 | 1,367 | 117 | 283 | 1,155 cm |
+| `val` | 2022–2023 | 487 | 487 | 42 | 118 | 607 cm |
+| `test` | 2024–2025 | 486 | 486 | 32 | 72 | 349 cm |
+| `other` | current winter | — | — | — | — | — |
 
 Train fits the model, val chooses settings, and test is the final check. Winters also differ a lot
 (2023 had 336 cm of snowfall, 2024 had 157 cm), so a split by winter tests whether the model holds up in a
@@ -424,25 +442,26 @@ An event is a run of consecutive days with station snowfall, where up to one dry
 People shovel per storm, not per day. A model can split a storm's snow across the wrong days and still get
 the storm total right, and the total is what matters for the 5 cm alert. So `evaluate.py` reports both:
 
-- **daily MAE**: error of each day's depth change, on event days
-- **event MAE**: error of each event's total depth change
+- **daily MAE**: error of each day's snowfall, on event days
+- **event MAE**: error of each event's total snowfall
 - **5 cm alert**: per event, did the actual total reach 50 mm, and did the prediction say so (POD, FAR)
+- **dry days**: days outside every event (station saw no snow), where any predicted snow is an error;
+  `dry_false_days` counts days predicted ≥ 1 cm
 
 An event is scored only if every day in it is usable.
 
 ---
 
-#### 13. Why is `snwd_start_mm` (station depth) a feature, when station depth isn't available at prediction time?
+#### 13. Why was `snwd_start_mm` (station depth) removed from the features?
 
-It's intended. How much new snow shows up as depth depends on what's already there: fresh snow on a deep,
-cold pack behaves differently from snow on bare ground. In training, `snwd_start_mm` is yesterday's measured
-station depth. At prediction time it comes from the **Kalman filter's state**: the filter's current depth
-estimate at that point (question 9).
+It was there while the target was depth change: how much new snow shows up as depth depends on the pack it
+lands on. With a snowfall target that reason is gone. Snow falling from the sky doesn't depend on how much
+is already on the ground.
 
-One thing to check once the filter exists: in training the model sees measured depth, but at prediction time
-it gets an estimate with an error range. If the model leans heavily on this feature, errors in the filter's
-estimate will feed into the correction. Comparing scores with measured vs filter-estimated `snwd_start_mm`
-on the val winters would show how much this matters.
+Keeping it would also have cost something. At prediction time there's no station reading, so the feature
+would have to come from the Kalman filter's estimate. The model would train on measured depth but predict
+from an estimated one, and errors in the filter would feed back into the snowfall prediction. Without it,
+every feature comes from Open-Meteo and behaves the same in training and at prediction time.
 
 ---
 
@@ -461,53 +480,57 @@ local day (e.g. 2016-12-30 in the historical forecast). Daily sums over a partia
 A baseline is the simplest prediction a real model has to beat. If it doesn't, the extra complexity isn't
 worth it.
 
-| Baseline | Prediction | Test daily / event MAE (mm) |
-|---|---|---|
-| `zero` | no change, every day | 42.1 / 75.4 |
-| `om_raw` | Open-Meteo snowfall taken as depth gain | 33.6 / 50.1 |
-| `om_scaled` | k × Open-Meteo snowfall, k fit on train | 34.8 / 52.7 |
+| Baseline | Prediction | Test daily / event MAE (mm) | Test dry false days |
+|---|---|---|---|
+| `zero` | no snowfall, every day | 44.2 / 109.2 | 0 |
+| `om_raw` | Open-Meteo snowfall taken as station snowfall | 27.5 / 58.5 | 20 |
+| `om_scaled` | k × Open-Meteo snowfall, k = 1.108 fit on train | 26.2 / 54.7 | 25 |
 
-`om_raw` is the bar. Scaling doesn't help: the error isn't the overall amount but *which days* get snow
-(Open-Meteo shows snowfall on 18–22% of days with none). That's the reason the correction model has a
-separate "does it snow?" part.
+`om_scaled` is the bar. k = 1.108 means Open-Meteo under-counts station snowfall by about 10%. Scaling helps
+a little, but it can't fix *which days* get snow (Open-Meteo shows snowfall on 18–22% of days with none), and
+it scales those false alarms up too: 25 dry test days predicted ≥ 1 cm. That's the reason the correction
+model has a separate "does it snow?" part.
 
 ---
 
 #### 16. Why does the correction model have two parts?
 
-Most days have no depth gain, and the days that do have widely varying amounts. One regressor trained on all
-days would be pulled toward zero and under-predict real storms. Splitting the question fixes that:
+Most days have no snow (about 80% of usable train days), and the days that do have widely varying amounts.
+One regressor trained on all days would be pulled toward zero and under-predict real storms. Splitting the
+question fixes that:
 
-1. **Classifier:** does depth rise today? → `p_rise`
-2. **Regressor:** how much, trained on rise days only → `amount_mm`
+1. **Classifier:** does it snow today? → `p_snow`
+2. **Regressor:** how much, trained on snow days only → `amount_mm`
 
-Prediction `pred_mm = p_rise × amount_mm` is the expected gain. Each part can also be checked separately,
+Prediction `pred_mm = p_snow × amount_mm` is the expected snowfall. Each part can also be checked separately,
 e.g. the classifier against Open-Meteo's false alarms.
 
 Two families are compared: `simple` (logistic regression + ridge regression) and `gbm`
 (HistGradientBoosting). Settings are picked on val by daily MAE + event MAE.
 
-| Model | Val daily / event MAE | Test daily / event MAE | Test POD / FAR |
-|---|---|---|---|
-| `om_raw` | 31.9 / 44.9 | 33.6 / 50.1 | 0.69 / 0.25 |
-| `simple` | 30.5 / 42.3 | 32.3 / 53.6 | 0.77 / 0.23 |
-| `gbm` | 30.3 / 37.9 | 32.5 / 51.5 | 0.77 / 0.17 |
+| Model | Val daily / event MAE | Test daily / event MAE | Test POD / FAR | Test dry false days |
+|---|---|---|---|---|
+| `om_raw` | 27.5 / 66.6 | 27.5 / 58.5 | 0.83 / 0.17 | 20 |
+| `simple` | 26.4 / 58.9 | 23.9 / 52.6 | 0.92 / 0.15 | 8 |
+| **`gbm`** | **25.6 / 55.6** | **22.6 / 45.6** | 0.92 / 0.08 | 11 |
 
-Both catch more 5 cm events with fewer false alarms and slightly lower daily error, but event totals don't
-beat `om_raw` on test yet.
+`gbm` is chosen on val and carried forward. On test it cuts error vs `om_raw` by about 18% daily and 22% per
+event, and both models roughly halve the dry days with false snow. Alert differences are one event (12 test
+events reach 5 cm), so don't read much into POD/FAR.
 
 ---
 
 #### 17. Why is the train score so much better than the test score?
 
-`gbm` reaches a daily MAE of 23.2 mm on train but 32.5 mm on test. Three reasons:
+`gbm` reaches a daily MAE of 2.8 mm on train but 22.6 mm on test (POD 1.00 on train). Three reasons:
 
-- **The model has seen the train days.** Any flexible model fits some of the noise in its training data.
-  That's why settings are chosen on val, not train.
+- **The model has seen the train days.** Any flexible model fits some of the noise in its training data,
+  and `gbm` with 200 rounds at learning rate 0.2 largely memorizes them. That's why settings are chosen on
+  val, not train.
 - **Settings were chosen on val,** so val is slightly optimistic too. Test is the only score from days that
   influenced nothing, which is why it's the one to report.
-- **Winters differ.** Test has fewer events (32, against 117 in train) and fewer gain days, so a few large
-  misses move its average a lot.
+- **Winters differ.** Test has fewer events (32, against 117 in train) and fewer snow days (72 vs 283), so
+  a few large misses move its average a lot.
 
 ---
 
@@ -557,6 +580,69 @@ for forecasts.
 
 ---
 
+### Reading the results
+
+#### 22. Why is every model's bias so negative on event days?
+
+On test, `gbm` shows −11.6 mm daily bias on event days, and `om_raw` −19.2 mm. Over **all** usable test days
+it's only −1.2 and −1.8 mm (`all_bias_mm`).
+
+Event days are chosen *because* the station saw snow. That picks out days where snowfall came out higher than
+the inputs suggested, and an expected-value prediction (`p_snow × amount`) is always low on that subset. It
+works the other way on dry days, where any predicted snow is too high. Neither subset alone shows the real
+under-count; `all_bias_mm` does. The remaining all-day bias, about 1–2 mm/day, is the actual under-count.
+
+---
+
+### The big picture
+
+#### 23. How do the correction model and the Kalman filter fit together?
+
+They answer two different questions in sequence. The correction model answers "how much snow will fall at the
+station each day?" The Kalman filter turns that into "how deep is the snow on the ground?" and keeps the
+answer anchored to real measurements.
+
+**1. Snowfall-correction model (built, `correction_model.py`)**
+
+Open-Meteo weather is the only input that exists for future days and for any coordinate, but its own snowfall
+is a poor predictor:
+
+- it shows snow on 18–22% of days with none,
+- it under-counts station snowfall by about 10% (k = 1.108 on the train winters),
+- it converts water to snow at a fixed 7:1 ratio, while Anchorage is closer to 13:1 (question 4).
+
+The correction model learns from the Forecast Office's snow-board records to turn Open-Meteo's weather
+(precipitation, rain, frozen water, temperature, snow hours and its own snowfall, for the day and its
+neighbours) into **expected station snowfall**: `pred_mm = p_snow × amount_mm`, the chance of snow times the
+amount if it snows (question 16).
+
+**2. Kalman filter on snow depth (planned, `kf_params.py`, `kalman_daily.py`)**
+
+The filter's state is depth on undisturbed ground, with an error range. Each day it runs two steps:
+
+- **Prediction:** depth = yesterday's depth + snowfall × the snowfall-to-depth factor (~0.84) − settling − melt.
+  Past days use station snowfall; future days use the correction model's snowfall.
+- **Update:** when a station depth reading exists, the estimate moves partway toward it. How far depends on
+  how much the filter trusts the reading (R: inch rounding plus distance to the point) compared with its own
+  prediction (Q).
+
+The output is depth with an error range. For forecast days there's no reading, so the range widens each day
+until a new reading comes in (question 9).
+
+**Why split it this way**
+
+| Question | Quantity | Comes from | Used for |
+|---|---|---|---|
+| How much will I shovel? | New snow on a cleared surface | Correction model (snowfall) | Shovel advisory, 5 cm alert |
+| How deep is it out there? | Total pack depth | Kalman filter (depth) | Yard depth, road hazard |
+
+Each model handles one job. The correction model fixes the weather input; the filter handles the physics of
+the snowpack (compaction, settling, melt) and corrects itself against station depth. Keeping them apart also
+avoids double-counting settling (question 10), and every model input comes from Open-Meteo, so it behaves the
+same in training and at prediction time (question 13).
+
+---
+
 ## Part B — Glossary
 
 | Term | Meaning | Where in the project |
@@ -568,13 +654,15 @@ for forecasts.
 | **Bias** | Average signed error (prediction − actual); positive = predicts too much | `evaluate.py` (`*_bias_mm`) |
 | **`cc_*`** | CoCoRaHS AK-AB-52 columns; held out, never features | `daily_stations.csv`, `features.csv` |
 | **CoCoRaHS** | Volunteer observer network; station AK-AB-52 (US1AKAB0052, Anchorage 4.7 SSW) is our independent test site | Module 1 |
-| **Correction model** | Model turning Open-Meteo inputs into expected daily depth gain | `correction_model.py` |
+| **Correction model** | Model turning Open-Meteo inputs into expected daily station snowfall | `correction_model.py` |
 | **Degree-day melt** | Melt = factor × degrees above 0 °C | planned Kalman prediction step |
 | **Delta (anomaly) method** | Calibrating a point by adding a model's difference between two places to a station value | FAQ 8 (rejected) |
-| **Depth gain (`y_gain_mm`)** | Target: today's station depth − yesterday's | `build_features.py` |
+| **Depth gain (`y_gain_mm`)** | Former target (until 2026-12-03): today's station depth − yesterday's | FAQ 10 |
+| **Dry day** | Usable day outside every event; the station saw no snow | `evaluate.py` (`dry_*`) |
+| **`dry_false_days`** | Dry days with a prediction ≥ 1 cm (`DRY_SNOW_MM`) | `evaluate.py` |
 | **ERA5-Land** | The reanalysis snow model behind Open-Meteo's archive depth | FAQ 5 |
 | **Event (`event_id`)** | Run of station snowfall days, up to 1 dry day inside | `build_features.py`, `evaluate.py` |
-| **Event MAE** | Average error of each event's total depth change | `evaluate.py` |
+| **Event MAE** | Average error of each event's total snowfall | `evaluate.py` |
 | **FAR (false alarm ratio)** | Share of 5 cm alerts that were wrong: false ÷ (hits + false) | `evaluate.py` (`alert_far`) |
 | **Feature** | A model input; listed in `FEATURES` | `build_features.py` |
 | **Forecast Office** | NWS Anchorage Forecast Office, USC00500275; primary ground truth | Module 1 |
@@ -582,13 +670,13 @@ for forecasts.
 | **GHCNh** | NOAA GHCN-Hourly; airport hourly observations (successor to ISD) | `ingest_ghcnh.py` |
 | **Gradient boosting (`gbm`)** | Many small decision trees added one after another, each fixing the last one's errors | `correction_model.py` |
 | **Grid cell** | The ~10 km square a weather model gives one value for; the three station points share one | FAQ 7 |
-| **Ground truth** | Measured station depth (`obs_snwd_mm`), the reference for training, filtering and scoring | FAQ 1 |
+| **Ground truth** | Measured station records: snowfall (`obs_snow_mm`, the model target) and depth (`obs_snwd_mm`, the filter's measurement) | FAQ 1 |
 | **Historical forecast (`om_fc`)** | Open-Meteo Historical Forecast API: stitched first hours of past model runs; current model input | `ingest_om_hist_forecast.py` |
 | **Hour-ending** | An hourly value labelled with the hour it ends | FAQ 18 |
 | **Kalman filter** | Combines a model's prediction with a noisy measurement each step, weighted by Q and R | planned `kalman_daily.py` |
 | **Leakage** | Information in training that won't exist at prediction time, making scores look too good | FAQ 5, 11 |
 | **Live forecast** | Open-Meteo Forecast API, 7 days ahead; read at prediction time | `ingest_om_forecast.py` |
-| **Logistic regression** | Linear model giving a probability (here P(depth rises)) | `correction_model.py` (`simple`) |
+| **Logistic regression** | Linear model giving a probability (here P(it snows), `p_snow`) | `correction_model.py` (`simple`) |
 | **MAE (mean absolute error)** | Average size of the error, ignoring sign | `evaluate.py` |
 | **Measurement noise (R)** | How much the filter distrusts the station reading (rounding + representativeness) | FAQ 9 |
 | **`obs_*`** | Ground-truth columns: Forecast Office, airport-filled | `daily_stations.csv` |
@@ -602,9 +690,12 @@ for forecasts.
 | **Representativeness error** | Difference between a station reading and the true depth at another spot; grows with distance | FAQ 7 |
 | **Ridge regression** | Linear regression with a penalty that keeps coefficients small | `correction_model.py` (`simple`) |
 | **RTS smoother** | Rauch-Tung-Striebel: reruns the filter backwards so past estimates also use later readings | FAQ 9 |
+| **Selection effect** | Scoring only days picked by the outcome (e.g. snow days) biases the error on that subset | FAQ 22 |
 | **Settling** | Snowpack compacting over time without melt | planned Kalman prediction step |
 | **Snow-to-liquid ratio** | mm of snow per mm of water; ~13:1 at CoCoRaHS, fixed 7:1 in Open-Meteo | FAQ 4 |
-| **`snwd_start_mm`** | Depth at the start of the day (yesterday's reading); Kalman state at prediction time | FAQ 13 |
+| **Snow board** | Board that snowfall is measured on and cleared after each reading; like a shoveled surface | FAQ 10 |
+| **Snowfall-to-depth factor** | How much depth one mm of new snowfall adds (~0.84 to start); fitted in `kf_params.py` | FAQ 9, 23 |
+| **`snwd_start_mm`** | Former feature (removed 2026-12-03): yesterday's station depth | FAQ 13 |
 | **SNWD / SNOW / PRCP** | GHCN elements: snow depth / new snowfall / liquid-equivalent precipitation (mm) | `data/raw/ghcnd/` |
 | **Split** | `train` / `val` / `test` / `other`, by whole winters | `build_features.py` (`SPLITS`) |
 | **Test set** | Winters 2024–2025; scored once to report final performance | FAQ 11 |
@@ -614,3 +705,4 @@ for forecasts.
 | **Validation set (val)** | Winters 2022–2023; used to choose model settings | FAQ 11 |
 | **WESF / WESD** | Water equivalent of new snowfall / of snow on the ground (mm) | `ingest_ghcnd.py` |
 | **`winter`** | Year the winter started (Jan 2025 → 2024) | `daily_stations.csv` |
+| **`y_snow_mm`** | Target: station snowfall that day (copy of `obs_snow_mm`) | `build_features.py` |
