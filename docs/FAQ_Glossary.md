@@ -316,7 +316,7 @@ the few measurements you have there.
 | Piece | Past dates | Future dates |
 |---|---|---|
 | Depth (anchor) | Station `SNWD` (Forecast Office, airport-filled) | — (no reading yet) |
-| New snow → depth | Station `SNOW` × ~0.84 (fitted on raw data) | Correction model `pred_mm` (snowfall) × the same factor |
+| New snow → depth | Station `SNOW` × 0.91 (fit by `kf_params.py`) | Correction model `pred_mm` (snowfall) × the same factor |
 | Temperature (melt, settling) | Station `TMAX` / `TMIN` | Open-Meteo temperature (fine to use; only its depth is unusable) |
 | Local offset | Yard measurements | Same offset |
 | Independent test | CoCoRaHS AK-AB-52 | — |
@@ -402,7 +402,7 @@ The switch also helps elsewhere:
   positive train days instead of 132.
 - **No double counting in the filter.** Depth gain on a snow day is already net of settling. A filter that
   adds the model's gain and then subtracts settling would subtract it twice. With snowfall, the filter applies
-  the ~0.84 snowfall-to-depth factor and settling once.
+  the 0.91 snowfall-to-depth factor and settling once.
 - **The target is never negative,** so it matches the model's never-negative prediction.
 
 What it costs: the model no longer learns the snow-to-depth conversion. The filter's factor does that
@@ -620,7 +620,7 @@ amount if it snows (question 16).
 
 The filter's state is depth on undisturbed ground, with an error range. Each day it runs two steps:
 
-- **Prediction:** depth = yesterday's depth + snowfall × the snowfall-to-depth factor (~0.84) − settling − melt.
+- **Prediction:** depth = yesterday's depth + snowfall × the snowfall-to-depth factor (0.91) − settling − melt.
   Past days use station snowfall; future days use the correction model's snowfall.
 - **Update:** when a station depth reading exists, the estimate moves partway toward it. How far depends on
   how much the filter trusts the reading (R: inch rounding plus distance to the point) compared with its own
@@ -694,7 +694,7 @@ same in training and at prediction time (question 13).
 | **Settling** | Snowpack compacting over time without melt | planned Kalman prediction step |
 | **Snow-to-liquid ratio** | mm of snow per mm of water; ~13:1 at CoCoRaHS, fixed 7:1 in Open-Meteo | FAQ 4 |
 | **Snow board** | Board that snowfall is measured on and cleared after each reading; like a shoveled surface | FAQ 10 |
-| **Snowfall-to-depth factor** | How much depth one mm of new snowfall adds (~0.84 to start); fitted in `kf_params.py` | FAQ 9, 23 |
+| **Snowfall-to-depth factor** | How much depth one mm of new snowfall adds (0.91, fit in `kf_params.py`; 0.84 from raw data) | FAQ 9, 23 |
 | **`snwd_start_mm`** | Former feature (removed 2026-12-03): yesterday's station depth | FAQ 13 |
 | **SNWD / SNOW / PRCP** | GHCN elements: snow depth / new snowfall / liquid-equivalent precipitation (mm) | `data/raw/ghcnd/` |
 | **Split** | `train` / `val` / `test` / `other`, by whole winters | `build_features.py` (`SPLITS`) |

@@ -1,0 +1,12 @@
+{
+  "A_snow_to_depth": 0.9135,
+  "MELT_mm_per_degC": 3.47,
+  "SETTLE_C_mm_per_day": 0.577,
+  "SETTLE_K_per_day": 0.01545,
+  "Q_station_mm2": 189.7,
+  "Q_model_snow_event_mm2": 1468.2,
+  "R_mm2": 53.8,
+  "P0_mm2": 53.8,
+  "fit_days": 934,
+  "resid_std_mm": 17.24
+}

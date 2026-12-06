@@ -79,3 +79,62 @@ def score_splits(df: pd.DataFrame, pred: pd.Series, splits=("train", "val", "tes
     """score() for each split, one row per split."""
     rows = {s: score(df[df["split"] == s], pred) for s in splits}
     return pd.DataFrame(rows).T
+
+
+# depth-gain scoring for the Kalman filter runs
+
+def event_base(level: pd.Series, ev: pd.Series) -> pd.Series:
+    """Value of `level` on the day before each event starts (NaN if that day has no value)."""
+    starts = ev.reset_index().groupby("event_id")["date"].min()
+    before = level.reindex(starts - pd.Timedelta(days=1)).to_numpy()
+    return pd.Series(before, index=starts.index)
+
+
+def observed_gain(df: pd.DataFrame) -> pd.Series:
+    """Observed depth gain on each event day, counted from the day before the event."""
+    ev = df["event_id"].dropna()
+    obs = df["obs_snwd_mm"].where(~df["obs_filled"].astype(bool))   # airport-filled days don't count
+    return obs.reindex(ev.index) - ev.map(event_base(obs, ev))
+
+
+def kalman_gain(df: pd.DataFrame, k: pd.DataFrame) -> pd.Series:
+    """Predicted gain from the open-loop track: depth_open_mm minus the filtered depth the day before."""
+    ev = df["event_id"].dropna()
+    return k["depth_open_mm"].reindex(ev.index) - ev.map(event_base(k["depth_post_mm"], ev))
+
+
+def snow_gain(df: pd.DataFrame, snow_mm: pd.Series, a: float) -> pd.Series:
+    """Baseline: A x snowfall summed since the event started (no settling, no melt)."""
+    ev = df["event_id"].dropna()
+    return (a * snow_mm.reindex(ev.index).fillna(0)).groupby(ev).cumsum()
+
+
+def score_depth(df: pd.DataFrame, gain_pred: pd.Series) -> dict:
+    """Depth-gain metrics for one set of rows. An event is scored only if every day has both gains."""
+    ev = df["event_id"].dropna()
+    t = pd.DataFrame({"event_id": ev, "obs": observed_gain(df), "pred": gain_pred.reindex(ev.index)})
+    complete = t.groupby("event_id")[["obs", "pred"]].transform(lambda c: c.notna().all()).all(axis=1)
+    t = t[complete]
+    end = t.groupby("event_id").tail(1)          # last event day = total gain over the event
+    err_day, err_ev = t["pred"] - t["obs"], end["pred"] - end["obs"]
+    hit = ((end["obs"] >= ALERT_MM) & (end["pred"] >= ALERT_MM)).sum()
+    miss = ((end["obs"] >= ALERT_MM) & (end["pred"] < ALERT_MM)).sum()
+    false = ((end["obs"] < ALERT_MM) & (end["pred"] >= ALERT_MM)).sum()
+    return {
+        "event_days": len(t),
+        "daily_gain_mae_mm": err_day.abs().mean(),
+        "daily_gain_bias_mm": err_day.mean(),
+        "events": len(end),
+        "event_gain_mae_mm": err_ev.abs().mean(),
+        "event_gain_bias_mm": err_ev.mean(),
+        "alert_hits": int(hit),
+        "alert_misses": int(miss),
+        "alert_false": int(false),
+        "alert_pod": hit / (hit + miss) if hit + miss else np.nan,
+        "alert_far": false / (hit + false) if hit + false else np.nan,
+    }
+
+
+def score_depth_splits(df: pd.DataFrame, gain_pred: pd.Series, splits=("train", "val", "test")) -> pd.DataFrame:
+    """score_depth() for each split, one row per split."""
+    return pd.DataFrame({s: score_depth(df[df["split"] == s], gain_pred) for s in splits}).T
