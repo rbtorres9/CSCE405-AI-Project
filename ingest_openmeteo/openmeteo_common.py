@@ -170,6 +170,12 @@ def select_areas(keys: list[str] | None, private: bool = False) -> dict:
             raise SystemExit(f"Unknown area(s): {', '.join(sorted(missing))}. "
                              f"Available: {', '.join(areas) or 'none'}")
         areas = {k: v for k, v in areas.items() if k in keys}
+
+    # tag private locations with "*_private*" in their output files
+    if private:
+        areas = {k if k.endswith("_private") else f"{k}_private": v
+                 for k, v in areas.items()}
+
     return areas
 
 

@@ -11,7 +11,7 @@ The planned model has two parts that work in sequence:
    the Forecast Office's snow-board records to turn Open-Meteo weather into **expected station snowfall** for
    each day: the chance of snow times the amount if it snows.
 2. **Kalman filter on snow depth** (planned, `kf_params.py`, `kalman_daily.py`). It tracks depth on undisturbed
-   ground day by day: yesterday's depth + snowfall × a snowfall-to-depth factor (~0.84) − settling − melt.
+   ground day by day: yesterday's depth + snowfall × a snowfall-to-depth factor (0.91, fit by `kf_params.py`) − settling − melt.
    Station snowfall feeds it for past days and the correction model for future days. Whenever a station depth
    reading exists, the filter moves its estimate toward it, weighted by how much it trusts each side. The
    output is depth with an error range that widens for forecast days.
@@ -86,7 +86,7 @@ base_dir/
 ├── evaluate.py                    # Module 7  – shared scoring for every model
 ├── baselines.py                   # Module 7  – baselines every model must beat
 ├── correction_model.py            # Module 8  – two-part snowfall correction model
-│
+├── kf_params.py                   # Module 9  – fit Kalman depth model (A, melt, settling, Q, R)
 ├── manual_location_input.py       # helper – named coordinates
 ├── analyze_raw.py                 # helper – read-only raw data checks
 │
@@ -149,6 +149,8 @@ python build_features.py
 # 5. Models
 python baselines.py
 python correction_model.py
+python kf_params.py                               # -> data/processed/kf_params.json
+
 ```
 
 ---
@@ -671,6 +673,10 @@ Prefix `om_arch_` (archive) or `om_fc_` (historical forecast):
 New snow → depth ≈ 0.84 × snowfall (r = 0.91); melt ≈ 4 mm per °C of TMAX above 0; settling ≈ 6 mm/day
 on cold days; station snow-to-water ratio ≈ 13.7:1.
 
+**Fitted by `kf_params.py` (train winters, 934 days, all terms fit together):** A = 0.91; melt 3.5 mm/°C;
+settling 0.6 mm + 1.5% of depth per day; Q = 190 mm² (station snowfall) / 1468 mm² (model snowfall days);
+R = 54 mm² (inch rounding). The raw 0.84 was lower because snow days also settle.
+
 ### Modeling decisions so far
 
 - **Training data:** winters 2016 onward, Open-Meteo historical forecast at `forecast_office`, station ground truth.
@@ -683,9 +689,10 @@ on cold days; station snow-to-water ratio ≈ 13.7:1.
   uncertainty. No yard observations go into the model.
 - **Manual yard measurements:** spot check of final predictions only (the model can't learn a yard offset).
 - **Correction model:** two parts (does it snow; how much), `gbm` chosen. Its output, × the snowfall-to-depth
-  factor (~0.84), becomes the filter's new-snow input and feeds `Q`.
-- **5 cm alert:** on predicted event snowfall totals ("about 5 cm to shovel").
-- **Filters:** a standard Kalman filter on depth first, then an unscented Kalman filter (depth + settling rate)
+  factor (0.91), becomes the filter's new-snow input and sets `Q` on days it predicts snow.
+- **Kalman evaluation:** open-loop depth gain per event (from the filtered depth the day before), scored with
+  `evaluate.score_depth_splits`; A × snowfall is the baseline. Agreed contract: `docs/kalman_handoff.md`.
+- **5 cm alert:** on predicted event snowfall totals ("about 5 cm to shovel").- **Filters:** a standard Kalman filter on depth first, then an unscented Kalman filter (depth + settling rate)
   as a comparison.
 - **Settings:** 5 cm alert threshold; wind excluded for now; manual measurements up to ~24 cm.
 
@@ -729,8 +736,9 @@ on cold days; station snow-to-water ratio ≈ 13.7:1.
 - [x] Module 8 — Two-part correction model (`simple`, `gbm`); `gbm` chosen on val
 - [x] Target switched from daily depth change to daily snowfall
 - [x] Open-Meteo input: historical forecast (`om_fc`) chosen
-- [ ] Ignore patterns for private-area data files
-- [ ] `kf_params.py` — fit snow-to-depth factor, melt and settling on train winters; starting `Q` and `R`
+- [x] Ignore patterns for private-area data files
+- [x] `kf_params.py` — fit snow-to-depth factor, melt and settling on train winters; starting `Q` and `R`
+- [x] Kalman handoff contract (`docs/kalman_handoff.md`) and depth-gain scoring (`evaluate.score_depth`)
 - [ ] `kalman_daily.py` — standard Kalman filter on daily depth (station snowfall first, then correction model)
 - [ ] Unscented Kalman filter (depth + settling rate) vs the standard filter
 - [ ] Open-Meteo Previous Runs API ingest (fixed 1–7 day lead times) and `eval_openmeteo.py`

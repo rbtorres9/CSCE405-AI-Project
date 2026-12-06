@@ -231,7 +231,7 @@ depth to the Kalman filter.
 - With a depth target, half the train snow days (136 of 268, mostly ≤ 25 mm) showed no depth rise because
   of inch rounding and settling. Snowfall gives the classifier twice as many positive days.
 - Depth gain on snow days is already net of settling, so feeding it to a filter that also subtracts settling
-  would double count. With snowfall, the filter applies the ~0.84 factor and settling once.
+  would double count. With snowfall, the filter applies the 0.91 factor and settling once.
 - `snwd_start_mm` was dropped: pack depth doesn't drive snowfall, and the feature tied the model to the
   Kalman state at prediction time. The features are Open-Meteo only again.
 - Station depth on undisturbed ground isn't affected by shoveling (0 depth rises without snowfall in the
@@ -245,14 +245,16 @@ depth to the Kalman filter.
 
 ---
 
-## Checkpoint 13 — Next (not built yet)
-- `kf_params.py`: fit the snow-to-depth factor (~0.84), melt (~4 mm/°C above 0) and settling (~6 mm/day)
-  on train winters, plus starting Q and R
+## Checkpoint 13 — Kalman parameters and handoff
+- `kf_params.py` fits A = 0.91, melt 3.5 mm/°C, settling 0.6 mm + 1.5%/day, Q and R → `kf_params.json`
+- Contract for `kalman_daily.py` agreed in `docs/kalman_handoff.md`; depth-gain scoring added to `evaluate.py`
+
+## Checkpoint 14 — Next (not built yet)
 - `kalman_daily.py`: standard Kalman filter on daily depth, first with station snowfall, then with the
   correction model's snowfall (× the snow-to-depth factor)
-- Unscented Kalman filter (depth + settling rate) as a comparison
-- Open-Meteo Previous Runs API for true 1–3 day lead-time accuracy
-- Shovel-window advisory (5 cm threshold), evaluated on CoCoRaHS, held-out winters, and manual yard spot checks
+- ~~Unscented Kalman filter (depth + settling rate) as a comparison~~ dropped
+- ~~Open-Meteo Previous Runs API for true 1–3 day lead-time accuracy~~dropped
+- ~~Shovel-window advisory (5 cm threshold), evaluated on CoCoRaHS, held-out winters, and manual yard spot checks~~ dropped
 
 ---
 
@@ -281,3 +283,4 @@ python merge_daily.py
 python build_features.py
 python baselines.py
 python correction_model.py
+python kf_params.py
