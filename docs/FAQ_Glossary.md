@@ -363,7 +363,8 @@ yard and score it with yard measurements.
 
 1. Fit settling and melt on the Forecast Office's training winters, predicting depth from its own snowfall and
    temperature (`kf_params.py`).
-2. Add the update step with Forecast Office depth as the measurement; tune R and Q (`kalman_daily.py`).
+2. Run the filter with Forecast Office depth as the measurement (`kalman_daily.py`); Q and R come from
+   `kf_params.py`.
 3. Run it at CoCoRaHS and compare with the 53 mm baseline.
 4. Add the yard offset and the RTS smoother for past date ranges.
 5. For future dates, swap station snowfall for the correction model's snowfall predictions
@@ -602,7 +603,17 @@ They answer two different questions in sequence. The correction model answers "h
 station each day?" The Kalman filter turns that into "how deep is the snow on the ground?" and keeps the
 answer anchored to real measurements.
 
-**1. Snowfall-correction model (built, `correction_model.py`)**
+#### 24. Why did the model miss the 19 Nov 2026 snow?
+
+The station measured 94 mm of snow; Open-Meteo had 72 mm; the correction model predicted 0. Open-Meteo's max
+temperature that day was +3.9 °C, and in the training winters (mostly −5 to −8 °C on average) days that
+warm almost always brought rain, so the model learned "warm → no snow". This winter is about 4 °C warmer so
+far, and near 0 °C daily temperature can't tell snow from rain. The usual fix is humidity-aware
+temperature (dew point or wet-bulb), which Open-Meteo already provides (`dew_point_2m`) but the features
+don't use yet. On cold storms the model does well (15 Nov: 112 vs 140 mm, with Open-Meteo at 32).
+
+
+**1. Snowfall-correction model (`correction_model.py`)**
 
 Open-Meteo weather is the only input that exists for future days and for any coordinate, but its own snowfall
 is a poor predictor:
@@ -616,7 +627,7 @@ The correction model learns from the Forecast Office's snow-board records to tur
 neighbours) into **expected station snowfall**: `pred_mm = p_snow × amount_mm`, the chance of snow times the
 amount if it snows (question 16).
 
-**2. Kalman filter on snow depth (planned, `kf_params.py`, `kalman_daily.py`)**
+**2. Kalman filter on snow depth (`kf_params.py`, `kalman_daily.py`)**
 
 The filter's state is depth on undisturbed ground, with an error range. Each day it runs two steps:
 
@@ -673,7 +684,7 @@ same in training and at prediction time (question 13).
 | **Ground truth** | Measured station records: snowfall (`obs_snow_mm`, the model target) and depth (`obs_snwd_mm`, the filter's measurement) | FAQ 1 |
 | **Historical forecast (`om_fc`)** | Open-Meteo Historical Forecast API: stitched first hours of past model runs; current model input | `ingest_om_hist_forecast.py` |
 | **Hour-ending** | An hourly value labelled with the hour it ends | FAQ 18 |
-| **Kalman filter** | Combines a model's prediction with a noisy measurement each step, weighted by Q and R | planned `kalman_daily.py` |
+| **Kalman filter** | Combines a model's prediction with a noisy measurement each step, weighted by Q and R | `kalman_daily.py` |
 | **Leakage** | Information in training that won't exist at prediction time, making scores look too good | FAQ 5, 11 |
 | **Live forecast** | Open-Meteo Forecast API, 7 days ahead; read at prediction time | `ingest_om_forecast.py` |
 | **Logistic regression** | Linear model giving a probability (here P(it snows), `p_snow`) | `correction_model.py` (`simple`) |
@@ -683,6 +694,8 @@ same in training and at prediction time (question 13).
 | **`obs_filled`** | True on days depth came from the airport | `daily_stations.csv` |
 | **`om_*`** | Open-Meteo feature columns after renaming `om_fc_*` in the modeling table | `features.csv` |
 | **`om_swe_mm`** | Open-Meteo frozen water: precipitation − rain | `build_features.py` |
+| **Lead day** | How many days ahead a forecast is (1 = tomorrow's depth from today's run) | `season_demo.py` |
+| **Persistence** | Baseline forecast: depth stays as it is now | `season_demo.py` |
 | **POD (probability of detection)** | Share of real 5 cm events the alert caught: hits ÷ (hits + misses) | `evaluate.py` (`alert_pod`) |
 | **Private area** | Area stored in the gitignored `locations_private.json`; fetched only with `--private` | `manual_location_input.py` |
 | **Process noise (Q)** | How wrong the filter's snowpack model tends to be from day to day | FAQ 9 |

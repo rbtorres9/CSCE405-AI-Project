@@ -16,7 +16,7 @@ z_t = x_t + v   (station depth)
 3. Missing `pred_mm` or `om_temp_max_c` → use 0 (count these days). Missing or airport-filled
    (`obs_filled`) depth → predict only, skip the update.
 4. Melt/settling gated on the **prior estimate** x_{t-1} > 0. After each step x = max(x, 0); P unchanged.
-5. Q = Q_model on days with `pred_mm` > 0 (run 2 only), Q_station otherwise. R = R_mm2.
+5. Q = Q_model on days with `pred_mm` ≥ 2.5 mm (`SNOW_DAY_MM`, run 2 only), Q_station otherwise. R = R_mm2.
 6. Open loop inside events: from the filtered depth on the day before an event, predict through
    the event with no updates (`depth_open_mm`). Normal filtering continues alongside.
 

@@ -404,6 +404,7 @@ k = 1.108: Open-Meteo under-counts station snowfall by about 10% on the train wi
 error a little and the bias more, but adds dry-day false snow days, because it scales up Open-Meteo's
 false alarms too.
 
+
 ---
 
 ## 6. `correction_model.py` — Module 8, two-part correction model
@@ -489,14 +490,64 @@ The grids were widened once (2026-12-03) because the first winners sat at the gr
 - Alert differences are one event (12 test events reach 5 cm).
 - `gbm` reaches 2.8 mm daily MAE and POD 1.00 on train: it largely memorizes the training winters. Its
   `learning_rate` (0.2) is at the top of the grid, but the val gain over 0.1 was within noise, so the search
-  stopped there. Adding `max_iter` to the grid is the way to try a less overfit `gbm`.
+  stopped there. Adding `max_iter` to the grid is the way to try a less overfit `gbm`
+
+**Val scale (2026-12-06):** `fit_scale()` fits k on usable val event days (least squares through 0) and
+`main()` multiplies `pred_mm` by it; the unscaled value is kept as `pred_raw_mm`, and k is saved in
+`settings.csv` (`gbm` 1.206, `simple` 1.231). Test `gbm`: event MAE 45.6 → 41.6, all 12 test 5 cm events
+caught. Val now picks the settings and fits k, so test is the only independent result.
+
 
 ### Known issues
 
-- **Tuning ignores dry days.** Dry-day metrics are reported but not part of `val_score`, so settings are
-  chosen without regard to false snow days.
+- **Tuning ignores dry days.** Tested 2026-12-06: adding `dry_mae_mm` to `val_score` (any weight) picks the
+  same settings, so it was left out.
 - **Test is printed every run.** The metrics table includes test each time. To keep the test honest, choose
   and change settings by val only, and read test once at the end.
+
+
+## 7. `kf_params.py` — Module 9, Kalman depth model parameters
+
+Least-squares fit on train of daily depth change = A·snow − melt·max(tmax, 0) − settle_c − settle_k·depth
+(melt and settling only with snow on the ground). R = inch rounding (25.4²/12); Q = residual variance − 2R;
+Q_model adds A² × the `gbm` val snowfall error variance. Output `data/processed/kf_params.json`.
+
+## 8. `kalman_daily.py` — Module 10, standard Kalman filter
+
+| Function | Role |
+|---|---|
+| `predict` | One day forward: F = 1 − settle_k with snow on the ground; input = A·snow − melt − settle_c; clip at 0 |
+| `update` | K = P / (P + R); blend with station depth |
+| `run` | Season reset on date gaps; skips updates on missing or airport-filled depth; open-loop track inside events |
+
+Runs `station`, `gbm`, `gbm_obsT`; writes `predictions/kalman_<run>.csv` and `reports/kalman/metrics_<run>.csv`.
+
+`SNOW_DAY_MM = 2.5`: in the `gbm` runs, Q_model applies only on days with `pred_mm` ≥ 2.5 mm (0.1 in, the
+smallest station snowfall). `forecast.py` and `season_demo.py` import it.
+
+
+## 9. `forecast.py` — Module 11, 7-day forecast (terminal)
+
+| Function | Role |
+|---|---|
+| `choose_location` | Saved locations (private ones marked) or typed lat/lon; warns beyond 50 km from the Forecast Office |
+| `fetch_hourly` | Open-Meteo Forecast API from the last station reading to 9 days ahead; local hour-start index; `temp_start_c` = previous hour's reading |
+| `daily_weather` / `predict_snowfall` | Same daily columns and `add_features` as training; `gbm` refit on train × saved scale |
+| `roll_depth` | `kalman_daily.predict` from the start depth (station, or `--depth`), no updates |
+| `split_hours` | Spreads each day's snow, melt and settling over its hours; the last hour ends at the daily depth |
+| `show_forecast` | One location: fetch, tables, hourly prompt; returns `b` or `q` |
+| `main` | Fits the model once, then loops locations until `q`; `--location` / `--depth` apply to the first only |
+
+## 10. `season_demo.py` — Module 12, season replay
+
+| Function | Role |
+|---|---|
+| `predictions` | `current`: fit on train × 1.206. `refit`: scale fit on 2024-25 from a 2016-23 fit, then refit on 2016-25 |
+| `season_rows` | Winter 2026 from the first station snowfall to the last day with weather and station depth |
+| `daily_runs` | Every morning: yesterday's station depth → 7 days (`kalman_daily.predict`), plus persistence |
+| `filtered_season` | `kalman_daily.run` over the season per model |
+| `score_runs` / `summary` | MAE and bias by lead (all days and snow on the ground), next-day SHOVEL hits / misses / false |
+| `chart` | Depth vs station with ±1σ; MAE by lead vs persistence → `season_demo.png` |
 
 ---
 
@@ -504,10 +555,15 @@ The grids were widened once (2026-12-03) because the first winners sat at the gr
 
 | File | Issue | Impact | Status |
 |---|---|---|---|
-| `evaluate.py` / `correction_model.py` | Dry-day metrics reported but not in `val_score`; FAR only within events | Tuning doesn't see false snow days | Documented |
+| `evaluate.py` / `correction_model.py` | Dry days not in `val_score` | Tested: same settings chosen | Closed |
+| `build_features.py` | Last weather day dropped as partial | Day before it has no next-day feature (replay: 3 Dec) | Low |
+| `forecast.py` | Start depth is the station's, local weather after | Local Open-Meteo errors carry into the yard (spot check 6 Dec) | Use `--depth` |
+| `correction_model.py` | Snow vs rain judged by daily temperature | Warm-day snow under-predicted (19 Nov 2026) | Future work |
 | `merge_daily.py` L97 | `obs_filled` misaligned outside FO's date range | Filled days could be marked unfilled | Not triggered yet |
 | `merge_daily.py` L46 | Snowfall unit assumed cm | Silent 10× error if the API unit changed | Low |
 | `analyze_raw.py` L89, L94 | Missing file → bare `IndexError` | Unclear error message | Low |
 | `analyze_raw.py` L77 | Stray second docstring | Cosmetic | Low |
 | `build_features.py` | Events crossing Oct 1 / May 31 truncated | One case, unscored | Low |
 | `correction_model.py` | Test scored every run | Risk of tuning on test by eye | Process |
+
+

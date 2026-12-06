@@ -5,6 +5,7 @@ Two parts, fit on usable train rows:
   1. classifier: does it snow today? (y_snow_mm > 0)                 -> p_snow
   2. regressor:  how much, on days it snows (fit on snow days only)  -> amount_mm
   prediction = p_snow x amount_mm   (expected snowfall, never negative)
+  then x a scale fit on val event days (removes the storm under-prediction of p_snow x amount)
 
 Model families (settings chosen on val, test scored once at the end):
   simple   logistic regression + ridge linear regression (standardised inputs)
@@ -76,6 +77,15 @@ def predict(parts, df: pd.DataFrame) -> pd.DataFrame:
     out["pred_mm"] = out["p_snow"] * out["amount_mm"]
     return out
 
+# val-fitted scale for storm under-prediction
+def fit_scale(pred: pd.Series, df: pd.DataFrame) -> float:
+    """Least-squares factor k (pred x k ~ station snowfall) on usable val event days.
+    p_snow x amount_mm shrinks big storms; k removes that average under-prediction."""
+    v = df[(df["split"] == "val") & df["usable"] & df["event_id"].notna()]
+    p, y = pred.reindex(v.index), v[TARGET]
+    ok = p.notna()
+    return float((p[ok] * y[ok]).sum() / (p[ok] ** 2).sum())
+
 
 
 # --- Settings search on val ---
@@ -114,6 +124,11 @@ def main() -> None:
 
         parts = fit(build(**best), train)
         p = predict(parts, df)
+        scale = fit_scale(p["pred_mm"], df)
+        p["pred_raw_mm"] = p["pred_mm"]
+        p["pred_mm"] = p["pred_raw_mm"] * scale
+        settings[name]["scale"] = round(scale, 3)
+        print(f"{name}: val scale {scale:.3f}")
         p.join(df[["split", "event_id", TARGET]]).round(3).to_csv(PRED_DIR / f"correction_{name}.csv")
         preds[name] = p["pred_mm"]
 

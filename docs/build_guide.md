@@ -8,7 +8,7 @@ Run every script from the project root (the folder holding README.md).
 
 ## Project scope (latest)
 **Idea:** Predict daily snowfall and snow depth in Anchorage (down to a yard) to drive shovel advisories.
-Model only, no end-user app.
+Model first, plus a terminal 7-day forecast program.
 
 **Approach:** Station records are the ground truth for past days. Open-Meteo weather is the only input
 that exists for future days and any coordinate. A learned correction model turns Open-Meteo weather
@@ -249,12 +249,37 @@ depth to the Kalman filter.
 - `kf_params.py` fits A = 0.91, melt 3.5 mm/°C, settling 0.6 mm + 1.5%/day, Q and R → `kf_params.json`
 - Contract for `kalman_daily.py` agreed in `docs/kalman_handoff.md`; depth-gain scoring added to `evaluate.py`
 
-## Checkpoint 14 — Next (not built yet)
-- `kalman_daily.py`: standard Kalman filter on daily depth, first with station snowfall, then with the
-  correction model's snowfall (× the snow-to-depth factor)
+## Checkpoint 14 — Kalman filter and storm scale
+- `kalman_daily.py`: standard Kalman filter on daily depth. Runs: station snowfall + station temperature
+  (upper bound) and `gbm` snowfall + Open-Meteo temperature. Open-loop depth gain per event is scored with
+  `evaluate.score_depth_splits` → `reports/kalman/`.
+- The `gbm` run under-predicted storms (event gain bias −13 mm). The cause is `p_snow × amount_mm` shrinking
+  big events. Fix: × a scale fit on val event days (1.206) in `correction_model.py`; test event gain bias
+  is now +1.7 mm.
+- Tried and dropped: `max_iter` grid, dry days in the val score, Poisson loss, `p_snow` gate (all within noise).
 - ~~Unscented Kalman filter (depth + settling rate) as a comparison~~ dropped
-- ~~Open-Meteo Previous Runs API for true 1–3 day lead-time accuracy~~dropped
+- ~~Open-Meteo Previous Runs API for true 1–3 day lead-time accuracy~~ dropped
 - ~~Shovel-window advisory (5 cm threshold), evaluated on CoCoRaHS, held-out winters, and manual yard spot checks~~ dropped
+
+## Checkpoint 15 — 7-day forecast program
+- `forecast.py`: pick a location (saved or lat/lon) → Open-Meteo forecast → corrected snowfall → depth from
+  the last station reading, rolled forward → 7-day table (depth range, ±1σ, SHOVEL flag) → hourly tables
+  (rows 00:00–23:00 by hour start; snow spread by Open-Meteo's hourly snowfall, melt by hourly temperature
+  above 0 °C, settling evenly).
+- Nothing is written to disk, so private locations stay private. `--file` / `--today` run it offline.
+- Live runs (station, shareable, private) checked. Menu loop (`b` back, `q` quit; model fit once per session),
+  `--depth` to start from a measurement, 9-day fetch so day 7's next-day feature is a full day, hourly
+  temperature at the start of each hour.
+- Q switches to Q_model only at ≥ 2.5 mm predicted snow (`SNOW_DAY_MM`); before, almost every day used it
+  and ± grew on dry days.
+- Yard spot check 6 Dec: 17 cm measured vs 31.6 forecast; Open-Meteo's local storm at the yard was wrong.
+
+## Checkpoint 16 — Evaluation: out-of-time season replay
+- `season_demo.py` replays winter 2026-27 with `current` (fit 2016–21) and `refit` (fit 2016–25): daily
+  7-day runs from yesterday's station depth vs persistence, and the filtered season.
+- Both beat persistence (−35% at 7 days); both under-predict this warm winter's snowfall by ~43%
+  (19 Nov: 0 vs 94 mm at +3.9 °C). The limit is the features (snow vs rain near 0 °C), not the data.
+
 
 ---
 
@@ -284,3 +309,7 @@ python build_features.py
 python baselines.py
 python correction_model.py
 python kf_params.py
+python kalman_daily.py
+python forecast.py          # after refreshing station data
+python season_demo.py       # after refreshing station + historical forecast data
+

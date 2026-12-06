@@ -1,42 +1,42 @@
 Stations vs Open-Meteo area: forecast_office
-Range: 2015-01-01 -> 2026-11-24 (4346 days)
+Range: 2015-01-01 -> 2026-12-03 (4355 days)
 
 Coverage % per column:
-obs_snwd_mm               99.8
-obs_snow_mm               99.8
-obs_prcp_mm               99.8
-obs_tmax_c                99.8
-obs_tmin_c                99.8
+obs_snwd_mm              100.0
+obs_snow_mm              100.0
+obs_prcp_mm              100.0
+obs_tmax_c               100.0
+obs_tmin_c               100.0
 obs_snwd_swe_mm           59.2
-cc_snwd_mm                88.9
-cc_snow_mm                88.9
-cc_prcp_mm                89.0
+cc_snwd_mm                89.0
+cc_snow_mm                89.0
+cc_prcp_mm                89.1
 cc_snow_swe_mm            88.0
-ap_temp_mean_c           100.0
-ap_temp_min_c            100.0
-ap_temp_max_c            100.0
-ap_prcp_mm                93.7
-ap_snow_hours            100.0
-ap_snow_intensity_max    100.0
-ap_freezing_hours        100.0
-ap_hours_reported        100.0
-ap_snwd_mm                39.9
-ap_snwd_readings         100.0
-ap_snwd_removed          100.0
-om_arch_snowfall_mm       99.9
-om_arch_prcp_mm           99.9
-om_arch_rain_mm           99.9
-om_arch_temp_mean_c       99.9
-om_arch_temp_min_c        99.9
-om_arch_temp_max_c        99.9
-om_arch_snow_hours        99.9
-om_fc_snowfall_mm         83.2
-om_fc_prcp_mm             83.2
-om_fc_rain_mm             83.2
-om_fc_temp_mean_c         83.2
-om_fc_temp_min_c          83.2
-om_fc_temp_max_c          83.2
-om_fc_snow_hours          83.2
+ap_temp_mean_c            99.7
+ap_temp_min_c             99.7
+ap_temp_max_c             99.7
+ap_prcp_mm                93.5
+ap_snow_hours             99.8
+ap_snow_intensity_max     99.8
+ap_freezing_hours         99.8
+ap_hours_reported         99.8
+ap_snwd_mm                39.8
+ap_snwd_readings          99.8
+ap_snwd_removed           99.8
+om_arch_snowfall_mm       99.7
+om_arch_prcp_mm           99.7
+om_arch_rain_mm           99.7
+om_arch_temp_mean_c       99.7
+om_arch_temp_min_c        99.7
+om_arch_temp_max_c        99.7
+om_arch_snow_hours        99.7
+om_fc_snowfall_mm         83.3
+om_fc_prcp_mm             83.3
+om_fc_rain_mm             83.3
+om_fc_temp_mean_c         83.3
+om_fc_temp_min_c          83.3
+om_fc_temp_max_c          83.3
+om_fc_snow_hours          83.3
 
 Snowfall per winter, Oct-Apr (cm):
         obs_snow_cm  cc_snow_cm  om_arch_snowfall_cm  om_fc_snowfall_cm
@@ -53,7 +53,7 @@ winter
 2023          336.0       307.0                232.0              232.0
 2024          157.0       138.0                135.0              135.0
 2025          193.0       162.0                128.0              128.0
-2026           16.0        18.0                 25.0               25.0
+2026           39.0        40.0                 25.0               37.0
 
 Mean temperature per winter, Nov-Mar (°C):
         ap_temp_mean_c  om_arch_temp_mean_c  om_fc_temp_mean_c
@@ -70,4 +70,4 @@ winter
 2023              -5.4                 -5.0               -5.0
 2024              -3.4                 -2.5               -2.5
 2025              -8.4                 -7.5               -7.5
-2026              -1.7                  0.3               -0.5
+2026              -1.7                  0.3               -1.8

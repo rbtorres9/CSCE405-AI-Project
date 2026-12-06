@@ -1,0 +1,4 @@
+,event_days,daily_gain_mae_mm,daily_gain_bias_mm,events,event_gain_mae_mm,event_gain_bias_mm,alert_hits,alert_misses,alert_false,alert_pod,alert_far
+train,322.0,39.568,27.145,117.0,35.077,18.607,44.0,11.0,6.0,0.8,0.12
+val,134.0,52.816,-7.049,42.0,47.676,6.191,11.0,6.0,5.0,0.647,0.312
+test,79.0,58.356,-7.505,32.0,41.723,1.731,10.0,3.0,2.0,0.769,0.167
