@@ -22,6 +22,8 @@ data/plots/
 
 # ---------- Personal config (contains home coordinates) ----------
 config/locations_private.json
+data/**/*_private*
+
 
 # ---------- OS / sync clutter (Windows + OneDrive, macOS) ----------
 Thumbs.db
