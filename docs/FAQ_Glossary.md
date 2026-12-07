@@ -694,8 +694,8 @@ same in training and at prediction time (question 13).
 | **`obs_filled`** | True on days depth came from the airport | `daily_stations.csv` |
 | **`om_*`** | Open-Meteo feature columns after renaming `om_fc_*` in the modeling table | `features.csv` |
 | **`om_swe_mm`** | Open-Meteo frozen water: precipitation − rain | `build_features.py` |
-| **Lead day** | How many days ahead a forecast is (1 = tomorrow's depth from today's run) | `season_demo.py` |
-| **Persistence** | Baseline forecast: depth stays as it is now | `season_demo.py` |
+| **Lead day** | How many days ahead a forecast is (1 = tomorrow from today's run) | `forecast.py --run-date` |
+| **Run date** | The morning a replayed forecast is shown as of; only forecasts and station data from before it are used | `forecast.py --run-date` |
 | **POD (probability of detection)** | Share of real 5 cm events the alert caught: hits ÷ (hits + misses) | `evaluate.py` (`alert_pod`) |
 | **Private area** | Area stored in the gitignored `locations_private.json`; fetched only with `--private` | `manual_location_input.py` |
 | **Process noise (Q)** | How wrong the filter's snowpack model tends to be from day to day | FAQ 9 |

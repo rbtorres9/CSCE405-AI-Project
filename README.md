@@ -89,7 +89,6 @@ base_dir/
 ├── kf_params.py                   # Module 9  – fit Kalman depth model (A, melt, settling, Q, R)
 ├── kalman_daily.py                # Module 10 – standard Kalman filter on daily depth (station / gbm runs)
 ├── forecast.py                    # Module 11 – 7-day forecast for one location (terminal, daily + hourly)
-├── season_demo.py                 # Evaluation – out-of-time replay of the current winter (evaluation)
 ├── manual_location_input.py       # helper – named coordinates
 ├── manual_location_input.py       # helper – named coordinates
 ├── analyze_raw.py                 # helper – read-only raw data checks
@@ -159,8 +158,11 @@ python kalman_daily.py                            # -> predictions/kalman_*.csv,
 # 6. 7-day forecast (refresh station data first: ingest_ghcnd.py + merge_daily.py)
 python forecast.py                                # menu: day no., a = all, b = back, q = quit
                                                   # --location <key>; --depth <cm> start from a measurement;
+                                                  # --run-date <YYYY-MM-DD> replay a past forecast as issued;
                                                   # --file <csv> --today <date> offline
+```
 
+---
 # 7. Season replay (refresh first: ingest_ghcnd.py + ingest_om_hist_forecast.py + merge_daily.py)
 python season_demo.py                             # -> reports/season_demo/ (CSVs + season_demo.png)
 ---
@@ -708,23 +710,22 @@ settling 0.6 mm + 1.5% of depth per day; Q = 190 mm² (station snowfall) / 1442 
 R = 54 mm² (inch rounding). The raw 0.84 was lower because snow days also settle.
 
 
-### Evaluation — out-of-time season replay, winter 2026-27 (`season_demo.py`, 1 Oct – 3 Dec)
-Models that never saw this winter: `current` (fit 2016–21) and `refit` (same settings, fit 2016–25).
+### Evaluation — forecast as issued (`forecast.py --run-date`)
 
-| Depth MAE, days with snow on the ground | 1 day ahead | 7 days ahead | Season snowfall |
-|---|---|---|---|
-| `current` | 15.4 mm | 54.6 mm | 22.5 cm |
-| `refit` | 16.0 mm | 58.0 mm | 20.7 cm |
-| Persistence (depth stays the same) | 18.8 mm | 84.3 mm | — |
-| Station | — | — | 39.3 cm |
+Replays a past morning: Open-Meteo forecasts made before that date (Previous Runs API; day N of the week
+from the run N days earlier) and station readings up to the day before. 18 Nov 2026, Forecast Office:
 
-- Out-of-time check: no modelling decision used this winter. Small sample (3 storms), so it complements
-  the test-winter results rather than replacing them.
-- Both models beat persistence at every lead (−35% at 7 days); more training winters didn't help.
-- Open-Meteo's false October snow was suppressed; the cold 15 Nov storm was close (112 vs 140 mm).
-- Warm-day snow was badly under-predicted (19 Nov: 0 vs 94 mm at +3.9 °C). This winter is ~4 °C warmer than
-  most training winters, and the model treats warm days as rain.
-- Weather is the historical forecast (about 1 day ahead), so longer-lead errors are optimistic.
+| Day | Forecast depth | Station | Error | ±1σ |
+|---|---|---|---|---|
+| Wed 18 | 12.7 | 12.7 | 0.0 | 3.9 |
+| Thu 19 | 25.2 (SHOVEL) | 17.8 | +7.4 | 5.4 |
+| Fri 20 – Tue 24 | 24.4 → 21.7 | 17.8 → 15.2 | +6.5 to +7.7 | 6.5–6.7 |
+
+- The 19 Nov storm was called a day ahead (SHOVEL correct), but its size was over-called: 14.9 cm forecast
+  vs 9.4 cm measured. That one day carries through the week; errors stay within about 1.0–1.4σ.
+- Near 0 °C the result hinges on ~1 °C: the historical forecast's +3.9 °C for the same day gives 0 snow,
+  the issued forecast's +2.6 °C gives 14.9 cm.
+
 
 ### Modeling decisions so far
 
@@ -734,8 +735,8 @@ Models that never saw this winter: `current` (fit 2016–21) and `refit` (same s
 - **Features:** Open-Meteo only (`snwd_start_mm` removed with the target switch).
 - **Split:** by whole winters. Train 2016–2021, validate 2022–2023, test 2024–2025.
 - **Testing:** CoCoRaHS AK-AB-52 held out, and whole winters held out.
-- **Evaluation layers:** test winters 2024–25 (headline), the current winter replayed out-of-time
-  (`season_demo.py`; never used for decisions), and manual yard spot checks (qualitative).
+- **Evaluation layers:** test winters 2024–25 (headline), forecasts as issued replayed with
+  `forecast.py --run-date` (case studies), and manual yard spot checks (qualitative).
 - **Yard predictions:** station-based estimates with Open-Meteo inputs at the yard's coordinates and ~5 cm
   uncertainty. No yard observations go into the model.
 - **Manual yard measurements:** spot check of final predictions only (the model can't learn a yard offset).
@@ -750,7 +751,7 @@ Models that never saw this winter: `current` (fit 2016–21) and `refit` (same s
   rolls the filter forward with Open-Meteo weather at the chosen location, and splits each day into hours
   by Open-Meteo's hourly snowfall and temperature. The hourly split is for display only; the model is
   evaluated per day.
-- **Known limitation:** snow on days near or above 0 °C is under-predicted (season replay). Future work:
+- **Known limitation:** snow vs rain near 0 °C is decided by small temperature differences (19 Nov 2026). Future work:
   dew point / wet-bulb features; `dew_point_2m` is already fetched.
 - **Settings:** 5 cm alert threshold; wind excluded for now; manual measurements up to ~24 cm.
 ---
@@ -800,10 +801,10 @@ Models that never saw this winter: `current` (fit 2016–21) and `refit` (same s
 - [x] Correction model output × val-fitted scale (`gbm` 1.206)
 - [x] `forecast.py` — 7-day forecast for one location (daily + hourly, terminal)
 - [x] ~~Unscented Kalman filter (depth + settling rate) vs the standard filter~~ → dropped
-- [x] ~~Open-Meteo Previous Runs API ingest and `eval_openmeteo.py`~~ → dropped
+- [x] ~~Open-Meteo Previous Runs API ingest and `eval_openmeteo.py`~~ → replaced by `forecast.py --run-date`
 - [x] ~~Shovel-window advisory~~ → dropped (the forecast program's SHOVEL flag covers the 5 cm alert)
-- [x] `season_demo.py` — winter 2026-27 replay (daily 7-day runs + filtered season, two models)
-- [ ] Evaluation — test winters 2024–25 ✅, out-of-time season replay 2026-27 ✅, yard spot checks (1 so far),
+- [x] `forecast.py --run-date` — replay a past forecast as issued (Previous Runs API)
+- [ ] Evaluation — test winters 2024–25 ✅, `--run-date` case studies (18 Nov ✅), yard spot checks (1 so far),
   CoCoRaHS AK-AB-52 (independent site)
 - [ ] Update `data/DATA_SOURCES.md` (WESD ✅, airport reports WESD, update mode)
 

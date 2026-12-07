@@ -1,5 +1,0 @@
-,runs_mae_lead1_mm,runs_mae_lead7_mm,runs_mae_all_mm,runs_bias_all_mm,alert_hits,alert_misses,alert_false,filtered_prior_mae_mm,season_snow_pred_mm
-current,5.07,18.52,12.4,-9.15,1.0,2.0,0.0,7.42,225.08
-refit,5.12,19.56,13.08,-9.89,1.0,2.0,0.0,6.41,206.52
-persistence,5.67,28.09,18.25,-14.08,,,,,
-station,,,,,,,,,393.0

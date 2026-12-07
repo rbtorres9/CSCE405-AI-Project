@@ -15,6 +15,7 @@ Open-Meteo weather at the chosen location.
   python forecast.py
   python forecast.py --location uaa_library
   python forecast.py --file data/raw/openmeteo/live_forecast/live_forecast_airport_hourly.csv --today 2026-11-28
+  python forecast.py --run-date 2026-11-18      # replay: the forecast as it looked that morning
 """
 import argparse
 import json
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ingest_openmeteo"))
 import openmeteo_common as om
@@ -34,6 +36,12 @@ from kalman_daily import SNOW_DAY_MM, predict as kf_predict
 from merge_daily import LOCAL_TZ, hours_true
 
 URL = "https://api.open-meteo.com/v1/forecast"
+# --- CHANGE START: replay of a past forecast (Previous Runs API) ---
+PREV_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
+PREV_VARS = ["temperature_2m", "precipitation", "rain", "snowfall", "weather_code"]
+MAX_LEAD_DAYS = 7                        # offsets _previous_day1 .. _previous_day7
+PREV_FIRST_DATE = pd.Timestamp("2024-01-01")   # most models archived from here
+# --- CHANGE END ---
 FORECAST_DAYS = 7
 MAX_PAST_DAYS = 92                       # Open-Meteo Forecast API limit
 STATIONS_FILE = Path("data/processed/daily_stations.csv")
@@ -94,11 +102,72 @@ def choose_location(key: str | None) -> dict:
 
 
 # --- 2. Weather ---
-def fetch_hourly(loc: dict, past_days: int, file: Path | None) -> pd.DataFrame:
+# replay of a past forecast (Previous Runs API)
+def fetch_previous_runs(loc: dict, run_date: pd.Timestamp, past_days: int) -> tuple[pd.DataFrame, dict]:
+    """Hourly weather as it was forecast before run_date (00:00 local).
+
+    The Previous Runs API keeps each hour as forecast N x 24 h earlier (`<var>_previous_dayN`, N = 0-7).
+    An hour h hours after the run gets N = ceil(h / 24), so every value comes from a run issued before
+    run_date. Hours before run_date get N = 0 (the best estimate), like the live API's past days.
+    If an offset is missing for an hour, the next smaller one is used and counted.
+    Returns a raw table in the API's layout (for om.clean) and its units.
+    """
+    start = (run_date - pd.Timedelta(days=past_days)).date()
+    end = (run_date + pd.Timedelta(days=FORECAST_DAYS + 1)).date()
+    for wanted in (PREV_VARS, [v for v in PREV_VARS if v != "weather_code"]):   # retry without weather_code
+        names = [f"{v}_previous_day{n}" for v in wanted for n in range(MAX_LEAD_DAYS + 1)]
+        params = {"latitude": loc["lat"], "longitude": loc["lon"], "hourly": ",".join(names),
+                  "start_date": str(start), "end_date": str(end), "timezone": "GMT"}
+        try:
+            r = requests.get(PREV_URL, params=params, timeout=120)
+        except requests.RequestException as e:
+            raise RuntimeError(f"{loc['name']}: {e}") from e
+        if r.status_code == 200 or "weather_code" not in r.text:
+            break
+    if r.status_code != 200:
+        raise RuntimeError(f"{loc['name']}: HTTP {r.status_code} - {r.text[:200]}")
+    data = r.json()
+    hourly, units = pd.DataFrame(data["hourly"]), data.get("hourly_units", {})
+
+    issue = run_date.tz_localize(LOCAL_TZ).tz_convert("UTC")
+    lead_h = (pd.to_datetime(hourly["time"], utc=True) - issue).dt.total_seconds() / 3600
+    want = np.ceil(lead_h / 24).clip(0, MAX_LEAD_DAYS).astype(int).to_numpy()
+
+    raw, fresher = pd.DataFrame({"time": hourly["time"]}), 0
+    for v in PREV_VARS:
+        vals = hourly.reindex(columns=[f"{v}_previous_day{n}" for n in range(MAX_LEAD_DAYS + 1)]).to_numpy(float)
+        out, used = np.full(len(hourly), np.nan), np.full(len(hourly), -1)
+        for n in range(MAX_LEAD_DAYS, -1, -1):           # oldest allowed offset first, then fresher ones
+            take = np.isnan(out) & (want >= n) & ~np.isnan(vals[:, n])
+            out[take], used[take] = vals[take, n], n
+            
+        for n in range(1, MAX_LEAD_DAYS + 1):            # past hours without offset 0: older runs are fine
+            take = np.isnan(out) & (want == 0) & ~np.isnan(vals[:, n])
+            out[take], used[take] = vals[take, n], n
+
+        if v == "snowfall":
+            fresher = int(((used >= 0) & (used < want)).sum())
+        raw[v] = out
+    gap = raw["weather_code"].isna() & raw["snowfall"].notna()   # no archived weather code: snowing = snowfall > 0
+    raw.loc[gap, "weather_code"] = np.where(raw.loc[gap, "snowfall"] > 0, 71, 0)
+    for v in om.HOURLY_VARS:                             # columns om.clean expects but the replay doesn't need
+        if v not in raw:
+            raw[v] = np.nan
+    if fresher:
+        print(f"Note: {fresher} hour(s) used a newer run than allowed (older offset missing in the archive).")
+    return raw, {"snowfall": units.get("snowfall_previous_day1", "cm")}
+
+
+def fetch_hourly(loc: dict, past_days: int, file: Path | None, run_date: pd.Timestamp | None = None) -> pd.DataFrame:
     """Hourly Open-Meteo forecast with snowfall in mm, indexed by local hour-start time."""
     if file:   # a saved ingest_om_forecast.py file (offline demo / testing)
         h = pd.read_csv(file, parse_dates=["time"])
         snow_to_mm = om.TO_MM["cm"]                  # the API's default snowfall unit, kept by om.clean()
+    # replay
+    elif run_date is not None:
+        raw, units = fetch_previous_runs(loc, run_date, past_days)
+        h = om.clean(raw, units)
+        snow_to_mm = om.TO_MM[units["snowfall"]]
     else:
         params = {"latitude": loc["lat"], "longitude": loc["lon"],
                   "forecast_days": FORECAST_DAYS + 2, "past_days": past_days}
@@ -149,8 +218,12 @@ def predict_snowfall(daily: pd.DataFrame, parts, scale: float) -> pd.DataFrame:
 
 
 # --- 4. Depth ---
-def last_station_depth() -> tuple[pd.Timestamp, float]:
+def last_station_depth(before: pd.Timestamp | None = None) -> tuple[pd.Timestamp, float]:
     s = pd.read_csv(STATIONS_FILE, parse_dates=["date"], index_col="date")["obs_snwd_mm"].dropna()
+    # replay uses only readings that existed that morning 
+    if before is not None:
+        s = s[s.index < before]
+
     if s.empty:
         raise SystemExit(f"No station depth in {STATIONS_FILE}. Run the ingest scripts and merge_daily.py.")
     return s.index[-1], float(s.iloc[-1])
@@ -220,7 +293,10 @@ def show_forecast(loc: dict, args, depth_cm: float | None, today: pd.Timestamp, 
     if km > FAR_KM:
         print(f"Note: {loc['name']} is {km:.0f} km from the {ref['name']} station the model was trained on.")
 
-    anchor_date, anchor_mm = last_station_depth()
+    # replay
+    run_date = today if args.run_date else None
+    anchor_date, anchor_mm = last_station_depth(before=run_date)
+
     if depth_cm is not None:
         anchor_date, anchor_mm = today - pd.Timedelta(days=1), depth_cm * 10
     gap = (today - anchor_date).days
@@ -231,7 +307,7 @@ def show_forecast(loc: dict, args, depth_cm: float | None, today: pd.Timestamp, 
 
     print(f"\nFetching forecast for {loc['name']} ...")
     try:
-        h = fetch_hourly(loc, past_days, args.file)
+        h = fetch_hourly(loc, past_days, args.file, run_date)
     except RuntimeError as e:
         print(f"Couldn't get the forecast: {e}\nCheck the connection, or run offline with --file.")
         return "b"
@@ -250,6 +326,11 @@ def show_forecast(loc: dict, args, depth_cm: float | None, today: pd.Timestamp, 
     week = days.loc[today:]
 
     print(f"\n{loc['name']} — 7-day snow forecast from {today:%a %d %b %Y}")
+    # replay label
+    if run_date is not None:
+        print(f"Replay: Open-Meteo forecasts as issued before {today:%d %b %Y} 00:00 (Previous Runs API), "
+              f"station readings up to {anchor_date:%d %b}.")
+        
     where = "measured today" if depth_cm is not None else f"Forecast Office, {anchor_date:%d %b}"
     print(f"Start: {anchor_mm / 10:.1f} cm ({where}), rolled forward {len(run) - len(week)} day(s) "
           f"-> {week['depth_start_mm'].iloc[0] / 10:.1f} cm at the start of today.")
@@ -282,9 +363,20 @@ def main() -> None:
     ap.add_argument("--file", type=Path, help="use a saved live_forecast CSV instead of the API (its weather is used whatever location is picked)")
     ap.add_argument("--today", help="pretend today is this date (YYYY-MM-DD), for demos with --file")
     ap.add_argument("--depth", type=float, help="depth measured today (cm) at --location; starts from it instead of the station")
+    # --- CHANGE START: replay ---
+    ap.add_argument("--run-date", help="replay the forecast as it looked on this morning (YYYY-MM-DD)")
     args = ap.parse_args()
 
-    today = pd.Timestamp(args.today) if args.today else pd.Timestamp.now(tz=LOCAL_TZ).tz_localize(None).normalize()
+    now = pd.Timestamp.now(tz=LOCAL_TZ).tz_localize(None).normalize()
+    if args.run_date:
+        if args.file or args.today:
+            raise SystemExit("--run-date can't be combined with --file or --today.")
+        today = pd.Timestamp(args.run_date)
+        if not PREV_FIRST_DATE <= today < now:
+            raise SystemExit(f"--run-date must be from {PREV_FIRST_DATE:%Y-%m-%d} to yesterday.")
+    else:
+        today = pd.Timestamp(args.today) if args.today else now
+    # --- CHANGE END ---
     parts, scale = fit_correction()                     # once per session, not per location
     p = json.loads(PARAMS_FILE.read_text())
 

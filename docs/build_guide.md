@@ -274,12 +274,12 @@ depth to the Kalman filter.
   and ± grew on dry days.
 - Yard spot check 6 Dec: 17 cm measured vs 31.6 forecast; Open-Meteo's local storm at the yard was wrong.
 
-## Checkpoint 16 — Evaluation: out-of-time season replay
-- `season_demo.py` replays winter 2026-27 with `current` (fit 2016–21) and `refit` (fit 2016–25): daily
-  7-day runs from yesterday's station depth vs persistence, and the filtered season.
-- Both beat persistence (−35% at 7 days); both under-predict this warm winter's snowfall by ~43%
-  (19 Nov: 0 vs 94 mm at +3.9 °C). The limit is the features (snow vs rain near 0 °C), not the data.
-
+## Checkpoint 16 — Evaluation: forecasts as issued
+- `forecast.py --run-date` replays a past morning with Open-Meteo forecasts as issued (Previous Runs API,
+  offsets 1–7 days) and station data up to the day before.
+- 18 Nov 2026: the 19 Nov storm was called a day ahead but over-called by 5.5 cm; errors within ~1.0–1.4σ.
+- A season replay (`season_demo.py`, ~1-day-ahead weather) was built and dropped: `--run-date` tests the
+  forecast as it would really have been issued.
 
 ---
 
@@ -311,5 +311,4 @@ python correction_model.py
 python kf_params.py
 python kalman_daily.py
 python forecast.py          # after refreshing station data
-python season_demo.py       # after refreshing station + historical forecast data
 

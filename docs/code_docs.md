@@ -523,8 +523,7 @@ Q_model adds A² × the `gbm` val snowfall error variance. Output `data/processe
 Runs `station`, `gbm`, `gbm_obsT`; writes `predictions/kalman_<run>.csv` and `reports/kalman/metrics_<run>.csv`.
 
 `SNOW_DAY_MM = 2.5`: in the `gbm` runs, Q_model applies only on days with `pred_mm` ≥ 2.5 mm (0.1 in, the
-smallest station snowfall). `forecast.py` and `season_demo.py` import it.
-
+smallest station snowfall). `forecast.py` imports it.
 
 ## 9. `forecast.py` — Module 11, 7-day forecast (terminal)
 
@@ -537,17 +536,9 @@ smallest station snowfall). `forecast.py` and `season_demo.py` import it.
 | `split_hours` | Spreads each day's snow, melt and settling over its hours; the last hour ends at the daily depth |
 | `show_forecast` | One location: fetch, tables, hourly prompt; returns `b` or `q` |
 | `main` | Fits the model once, then loops locations until `q`; `--location` / `--depth` apply to the first only |
+| `fetch_previous_runs` | `--run-date`: Previous Runs API, each hour from the run N × 24 h earlier (N = days past the run date, 1–7; past hours prefer offset 0, else older runs); weather code filled from snowfall where missing |
+| `last_station_depth(before=)` | Replay uses only station readings before the run date |
 
-## 10. `season_demo.py` — Module 12, season replay
-
-| Function | Role |
-|---|---|
-| `predictions` | `current`: fit on train × 1.206. `refit`: scale fit on 2024-25 from a 2016-23 fit, then refit on 2016-25 |
-| `season_rows` | Winter 2026 from the first station snowfall to the last day with weather and station depth |
-| `daily_runs` | Every morning: yesterday's station depth → 7 days (`kalman_daily.predict`), plus persistence |
-| `filtered_season` | `kalman_daily.run` over the season per model |
-| `score_runs` / `summary` | MAE and bias by lead (all days and snow on the ground), next-day SHOVEL hits / misses / false |
-| `chart` | Depth vs station with ±1σ; MAE by lead vs persistence → `season_demo.png` |
 
 ---
 
