@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from build_features import load_features
-from evaluate import kalman_gain, score_depth_splits
+from evaluate import kalman_gain, score_depth_splits, snow_gain
 
 PARAMS_FILE = Path("data/processed/kf_params.json")
 PRED_FILE = Path("data/processed/predictions/correction_gbm.csv")
@@ -124,6 +124,12 @@ def main() -> None:
         REPORT_DIR.mkdir(parents=True, exist_ok=True)
         metrics.round(3).to_csv(REPORT_DIR / f"metrics_{name}.csv")
         print(metrics.round(2).to_string())
+    # save the A x snowfall baseline next to the Kalman runs
+    print("Baseline: A x gbm snowfall (no melt or settling)")
+    base = score_depth_splits(df, snow_gain(df, df["pred_mm"], p["A_snow_to_depth"]))
+    base.round(3).to_csv(REPORT_DIR / "metrics_snow_gain_baseline.csv")
+    print(base.round(2).to_string())
+
 
 if __name__ == "__main__":
     main()

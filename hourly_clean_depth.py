@@ -30,6 +30,7 @@ def clean_snow_depth(h: pd.DataFrame, daily_snwd: pd.Series, time_col: str = "ts
     index = h.index                      # callers may index by local time, which repeats at the DST change
     h = h.reset_index(drop=True)
     local = pd.to_datetime(h[time_col], utc=True).dt.tz_convert(LOCAL_TZ).dt.tz_localize(None)
+    local = local - pd.Timedelta(hours=1)   # the hour ending at local midnight belongs to the day before
     s = h["snow_depth"]
     has = s.notna()
     flag = pd.Series(pd.NA, index=h.index, dtype="string")

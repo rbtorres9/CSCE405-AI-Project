@@ -90,7 +90,6 @@ base_dir/
 ├── kalman_daily.py                # Module 10 – standard Kalman filter on daily depth (station / gbm runs)
 ├── forecast.py                    # Module 11 – 7-day forecast for one location (terminal, daily + hourly)
 ├── manual_location_input.py       # helper – named coordinates
-├── manual_location_input.py       # helper – named coordinates
 ├── analyze_raw.py                 # helper – read-only raw data checks
 │
 ├── config/
@@ -162,9 +161,6 @@ python forecast.py                                # menu: day no., a = all, b = 
                                                   # --file <csv> --today <date> offline
 ```
 
----
-# 7. Season replay (refresh first: ingest_ghcnd.py + ingest_om_hist_forecast.py + merge_daily.py)
-python season_demo.py                             # -> reports/season_demo/ (CSVs + season_demo.png)
 ---
 
 ## Modules
