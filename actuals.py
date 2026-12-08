@@ -15,11 +15,14 @@ SHOVEL uses the same rule as forecast.py: new snow x A (kf_params.json) >= 5 cm.
 """
 import argparse
 import json
-
+import numpy as np
 import pandas as pd
 
 from forecast import FORECAST_DAYS, PARAMS_FILE, STATIONS_FILE, choose_location
 from evaluate import ALERT_MM
+
+from merge_daily import OUT_DIR, RAW, load_hourly, one
+
 
 SOURCES = {   # location key: (label, depth column, snowfall column, max-temp column)
     "forecast_office": ("Forecast Office station (airport-filled)", "obs_snwd_mm", "obs_snow_mm", "obs_tmax_c"),
@@ -45,6 +48,34 @@ def actuals_table(st: pd.DataFrame, run_date: pd.Timestamp, depth_col: str, snow
     t["depth_cm"] = [f"{cm(s)} -> {cm(e)}" for s, e in zip(starts, depth.reindex(days))]
     t["alert"] = ["SHOVEL" if pd.notna(s) and s * a >= ALERT_MM else "" for s in snow]
     return t
+
+
+GHCNH_FILE = "USW00026451_*_hourly.csv"                    # airport, the only hourly station
+CLEAN_DEPTH_FILE = OUT_DIR / "ghcnh_airport_depth_clean.csv"
+INTENSITY = {1: "light", 2: "moderate", 3: "heavy"}
+
+
+def airport_hours(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """Airport hours from start to end (local days), labelled by hour start, with cleaned depth."""
+    h = load_hourly(one(RAW / "ghcnh", GHCNH_FILE), "ts_utc")
+    h = h[(h.index >= start) & (h.index < end)].copy()
+    clean = pd.read_csv(CLEAN_DEPTH_FILE, usecols=["ts_utc", "snow_depth_clean"])
+    depth = clean.set_index(pd.to_datetime(clean["ts_utc"], utc=True))["snow_depth_clean"]
+    h["depth_mm"] = pd.to_datetime(h["ts_utc"], utc=True).map(depth).to_numpy()
+    return h
+
+
+def hourly_table(h: pd.DataFrame, date: pd.Timestamp) -> pd.DataFrame:
+    """One day's airport hours, laid out like forecast.py's hourly table."""
+    day = h[(h.index >= date) & (h.index < date + pd.Timedelta(days=1))]
+    return pd.DataFrame({
+        "hour": day.index.strftime("%H:%M"),
+        "temp_c": day["temperature"].round(1).to_numpy(),
+        "prcp_mm": day["precipitation"].to_numpy(),
+        "snow": day["snow_intensity"].fillna(0).astype(int).map(INTENSITY).fillna("").to_numpy(),
+        "freezing": np.where(day["freezing_precip"].astype(str).eq("True"), "yes", ""),
+        "depth_cm": (day["depth_mm"] / 10).round(1).to_numpy(),
+    })
 
 
 def main() -> None:
@@ -74,6 +105,24 @@ def main() -> None:
         print(f"Note: {when}; {hint}.")
     print("Columns: station snowfall | max temp | depth start -> end of day | SHOVEL = about 5 cm or more of new snow\n")
     print(actuals_table(st, run_date, depth_col, snow_col, tmax_col, a).to_string(na_rep="—"))
+    hours = airport_hours(run_date, run_date + pd.Timedelta(days=FORECAST_DAYS))
+    days = pd.date_range(run_date, periods=FORECAST_DAYS)
+    while True:
+        pick = input(f"\nHourly table (airport observations): day 1-{FORECAST_DAYS}, 'a' all, 'q' quit: ").strip().lower()
+        if pick == "q":
+            break
+        if pick == "a":
+            picks = range(1, FORECAST_DAYS + 1)
+        elif pick.isdigit() and 1 <= int(pick) <= FORECAST_DAYS:
+            picks = [int(pick)]
+        else:
+            print(f"  Enter a day number 1-{FORECAST_DAYS}, 'a' or 'q'.")
+            continue
+        for i in picks:
+            date = days[i - 1]
+            t = hourly_table(hours, date)
+            print(f"\n{date:%a %d %b} (airport)")
+            print("  No airport hours for this day." if t.empty else t.to_string(index=False, na_rep="—"))
 
 
 if __name__ == "__main__":

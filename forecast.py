@@ -27,8 +27,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "ingest_openmeteo"))
-import openmeteo_common as om
+from ingest_openmeteo import openmeteo_common as om
 import correction_model as cm
 from build_features import FEATURES, add_features, load_features
 from evaluate import ALERT_MM
@@ -176,7 +175,6 @@ def fetch_hourly(loc: dict, past_days: int, file: Path | None, run_date: pd.Time
         snow_to_mm = om.TO_MM[units["snowfall"]]
     h = h.rename(columns={"temperature_2m": "temp_c", "precipitation": "prcp_mm", "rain": "rain_mm"})
     h["snowfall_mm"] = h["snowfall"] * snow_to_mm
-    h["temp_start_c"] = h["temp_c"].shift(1)        # reading at the hour's start = previous hour's end
     local = pd.to_datetime(h["time"], utc=True).dt.tz_convert(LOCAL_TZ).dt.tz_localize(None)
     h["hour_end"] = local                            # Open-Meteo labels hours by their end
     h.index = local - pd.Timedelta(hours=1)          # same day assignment as merge_daily.load_hourly
@@ -269,7 +267,8 @@ def split_hours(hours: pd.DataFrame, day: pd.Series, p: dict) -> pd.DataFrame:
     for t, r in hours.iterrows():
         new_snow = snow_w[t] * snow_total
         depth = max(depth + new_snow - melt_w[t] * melt_total - settle_h, 0.0)
-        out.append((t.strftime("%H:%M"), r["temp_start_c"], new_snow / 10, depth / 10))   # t = hour start
+        out.append((t.strftime("%H:%M"), r["temp_c"], new_snow / 10, depth / 10))   # t = hour start
+
     return pd.DataFrame(out, columns=["hour", "temp_c", "new_snow_cm", "depth_cm"])
 
 # --- 6. Output ---
